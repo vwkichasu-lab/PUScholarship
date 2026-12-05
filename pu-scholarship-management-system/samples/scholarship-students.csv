@@ -1,0 +1,5 @@
+studentId,name,gender,phone,email,programme,level,category,awardPercent,feeAmount,status,academicYear,approvedBy,approvalDate
+PU-001,Priscilla Owusu,Female,0244411092,priscilla.owusu@student.pu.edu.gh,BSc Information Technology,300,PU Bursary,50,7200,Renewal,2025/2026,Committee Chairman,2026-06-01
+PU-002,Ama Mensah,Female,0208893310,ama.mensah@student.pu.edu.gh,BBA Accounting,200,COPCEF,100,6500,New Applicant,2025/2026,Committee Chairman,2026-06-01
+PU-003,Kojo Asare,Male,0557139080,kojo.asare@student.pu.edu.gh,BSc Nursing,100,Area,25,8200,New Applicant,2025/2026,Committee Chairman,2026-06-01
+PU-004,Esi Boateng,Female,0271208891,esi.boateng@student.pu.edu.gh,BSc Communication Studies,400,District,75,5900,Completed,2025/2026,Committee Chairman,2026-06-01

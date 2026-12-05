@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+:root {
+  --color-navy: #002855;
+  --color-navy-light: #004080;
+  --color-gold: #E0A000;
+  --color-surface: #F8FAFC;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: var(--color-surface);
+  color: #1E293B;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(0,64,128,0.25); border-radius: 999px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+main table { width: 100%; border-collapse: collapse; }
+main table th, main table td { border: none; }
+main table thead th { background: #f8fafc; }
+
+@media print {
+  aside, header, nav, .print\:hidden { display: none !important; }
+  main { padding: 0 !important; overflow: visible !important; background: white !important; }
+  body { background: white !important; }
+  #letter-print-area { box-shadow: none !important; margin: 0 !important; width: 210mm !important; min-height: 297mm !important; max-height: 297mm !important; overflow: hidden !important; }
+  #letter-print-area.print-plain .letterhead,
+  #letter-print-area.print-plain .letter-footer { visibility: hidden !important; }
+  #letter-print-area.print-plain { padding-top: 40mm !important; padding-bottom: 28mm !important; }
+  @page { size: A4; margin: 0; }
+}
