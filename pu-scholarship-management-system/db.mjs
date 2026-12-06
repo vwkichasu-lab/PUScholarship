@@ -1,39 +1,65 @@
-﻿import { DatabaseSync } from 'node:sqlite';
+﻿import dotenv from 'dotenv';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+dotenv.config();
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dbPath = path.join(__dirname, 'pusms.db');
-export const db = new DatabaseSync(dbPath);
 
-db.exec(`
-PRAGMA journal_mode = WAL;
-CREATE TABLE IF NOT EXISTS students (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS schemes (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS awards (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS academics (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS letters (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS account (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
-`);
+// Backend selection:
+//   DB_DRIVER=mysql  -> MySQL/MariaDB (phpMyAdmin) via mysql-db.mjs
+//   otherwise        -> local SQLite file (pusms.db)
+const DRIVER = (process.env.DB_DRIVER || (process.env.MYSQL_HOST ? 'mysql' : 'sqlite')).toLowerCase();
+const useMysql = DRIVER === 'mysql' || DRIVER === 'mariadb';
 
-const tables = ['students','schemes','awards','academics','messages','letters','trash','notifications'];
-const allowed = new Set([...tables, 'settings','account']);
+let sqlite = null;
+let mysqlMod = null;
 
-export function listTable(table) {
+function getSqlite() {
+  if (sqlite) return sqlite;
+  const dbPath = path.join(__dirname, 'pusms.db');
+  sqlite = new DatabaseSync(dbPath);
+  sqlite.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS students (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS schemes (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS awards (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS academics (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS letters (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS account (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  `);
+  return sqlite;
+}
+
+async function getMysql() {
+  if (!mysqlMod) mysqlMod = await import('./mysql-db.mjs');
+  return mysqlMod;
+}
+
+export const driver = useMysql ? 'mysql' : 'sqlite';
+
+const tables = ['students', 'schemes', 'awards', 'academics', 'messages', 'letters', 'trash', 'notifications'];
+const allowed = new Set([...tables, 'settings', 'account']);
+
+// ---------------- SQLite implementations ----------------
+function sqList(table) {
   if (!allowed.has(table)) throw new Error('Invalid table');
+  const db = getSqlite();
   if (table === 'settings' || table === 'account') {
     const row = db.prepare(`SELECT data FROM ${table} WHERE key = ?`).get('main');
     return row ? JSON.parse(row.data) : null;
   }
-  return db.prepare(`SELECT data FROM ${table} ORDER BY rowid DESC`).all().map(r => JSON.parse(r.data));
+  return db.prepare(`SELECT data FROM ${table} ORDER BY rowid DESC`).all().map((r) => JSON.parse(r.data));
 }
 
-export function replaceTable(table, items) {
+function sqReplace(table, items) {
   if (!allowed.has(table)) throw new Error('Invalid table');
+  const db = getSqlite();
   const now = new Date().toISOString();
   db.exec('BEGIN');
   try {
@@ -49,26 +75,54 @@ export function replaceTable(table, items) {
     try { db.exec('ROLLBACK'); } catch {}
     throw e;
   }
-  return listTable(table);
+  return sqList(table);
 }
 
-export function upsertItem(table, item) {
+function sqUpsert(table, item) {
   if (!tables.includes(table)) throw new Error('Invalid table');
+  const db = getSqlite();
   const now = new Date().toISOString();
   db.prepare(`INSERT OR REPLACE INTO ${table} (id, data, updated_at) VALUES (?, ?, ?)`).run(String(item.id), JSON.stringify(item), now);
   return item;
 }
 
-export function deleteItem(table, id) {
+function sqDelete(table, id) {
   if (!tables.includes(table)) throw new Error('Invalid table');
-  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(String(id));
+  getSqlite().prepare(`DELETE FROM ${table} WHERE id = ?`).run(String(id));
   return { ok: true };
 }
 
-export function getAllData() {
+// ---------------- Public API (always async) ----------------
+export async function listTable(table) {
+  if (useMysql) return (await getMysql()).listTable(table);
+  return sqList(table);
+}
+
+export async function replaceTable(table, items) {
+  if (useMysql) return (await getMysql()).replaceTable(table, items);
+  return sqReplace(table, items);
+}
+
+export async function upsertItem(table, item) {
+  if (useMysql) return (await getMysql()).upsertItem(table, item);
+  return sqUpsert(table, item);
+}
+
+export async function deleteItem(table, id) {
+  if (useMysql) return (await getMysql()).deleteItem(table, id);
+  return sqDelete(table, id);
+}
+
+export async function getAllData() {
   const out = {};
-  for (const t of tables) out[t] = listTable(t);
-  out.settings = listTable('settings');
+  for (const t of tables) out[t] = await listTable(t);
+  out.settings = await listTable('settings');
   // account (password hashes) is intentionally NOT exposed here
   return out;
+}
+
+export async function ping() {
+  if (useMysql) return (await getMysql()).ping();
+  getSqlite();
+  return true;
 }

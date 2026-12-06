@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getAllData, listTable, replaceTable, upsertItem, deleteItem } from './db.mjs';
+import { getAllData, listTable, replaceTable, upsertItem, deleteItem, driver, ping } from './db.mjs';
 import { hashPassword, verifyPassword, isHashed, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures } from './auth.mjs';
 
 dotenv.config();
@@ -16,9 +16,9 @@ app.use(express.json({ limit: '2mb' }));
 // ---------------- Auth (server-side, hashed passwords + signed tokens) ----------------
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-function loadAccount() {
+async function loadAccount() {
   let a = null;
-  try { a = listTable('account'); } catch { a = null; }
+  try { a = await listTable('account'); } catch { a = null; }
   if (!a || !a.username) {
     a = {
       username: 'betty',
@@ -28,7 +28,7 @@ function loadAccount() {
       tokenVersion: 1,
       authSecret: newSecret(),
     };
-    try { replaceTable('account', a); } catch {}
+    try { await replaceTable('account', a); } catch {}
     return a;
   }
   let dirty = false;
@@ -38,11 +38,11 @@ function loadAccount() {
   if (!a.authSecret) { a.authSecret = newSecret(); dirty = true; }
   if (!a.tokenVersion) { a.tokenVersion = 1; dirty = true; }
   if (typeof a.mustChangePassword !== 'boolean') { a.mustChangePassword = true; dirty = true; }
-  if (dirty) { try { replaceTable('account', a); } catch {} }
+  if (dirty) { try { await replaceTable('account', a); } catch {} }
   return a;
 }
 
-function saveAccount(a) { replaceTable('account', a); }
+async function saveAccount(a) { await replaceTable('account', a); }
 
 function makeToken(a) {
   return signToken({ sub: a.username, tv: a.tokenVersion, exp: Date.now() + TOKEN_TTL_MS }, a.authSecret);
@@ -52,16 +52,20 @@ function publicUser(a) {
   return { name: 'Betty', username: a.username, email: a.email || '', role: 'Administrator', title: 'Scholarship Office' };
 }
 
-function requireAuth(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  const a = loadAccount();
-  const payload = token ? verifyToken(token, a.authSecret) : null;
-  if (!payload || payload.sub !== a.username || payload.tv !== a.tokenVersion) {
-    return res.status(401).json({ ok: false, error: 'Not authenticated. Please sign in again.' });
+async function requireAuth(req, res, next) {
+  try {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const a = await loadAccount();
+    const payload = token ? verifyToken(token, a.authSecret) : null;
+    if (!payload || payload.sub !== a.username || payload.tv !== a.tokenVersion) {
+      return res.status(401).json({ ok: false, error: 'Not authenticated. Please sign in again.' });
+    }
+    req.auth = payload;
+    next();
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message || 'Auth check failed' });
   }
-  req.auth = payload;
-  next();
 }
 
 function clientKey(req, identifier) {
@@ -69,12 +73,12 @@ function clientKey(req, identifier) {
   return `${ip}|${(identifier || '').toLowerCase()}`;
 }
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { identifier = '', password = '' } = req.body || {};
     const key = clientKey(req, identifier);
     if (isBlocked(key)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again in 15 minutes.' });
-    const a = loadAccount();
+    const a = await loadAccount();
     const id = String(identifier).trim().toLowerCase();
     const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
     if (!match || !verifyPassword(password, a.passwordHash)) {
@@ -86,22 +90,24 @@ app.post('/api/auth/login', (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Login failed' }); }
 });
 
-app.get('/api/auth/me', requireAuth, (req, res) => {
-  const a = loadAccount();
-  res.json({ ok: true, user: publicUser(a), mustChangePassword: !!a.mustChangePassword });
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  try {
+    const a = await loadAccount();
+    res.json({ ok: true, user: publicUser(a), mustChangePassword: !!a.mustChangePassword });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Failed' }); }
 });
 
-app.post('/api/auth/change-password', requireAuth, (req, res) => {
+app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   try {
     const { current = '', next = '' } = req.body || {};
-    const a = loadAccount();
+    const a = await loadAccount();
     if (!verifyPassword(current, a.passwordHash)) return res.status(400).json({ ok: false, error: 'Current password is incorrect.' });
     if (String(next).length < 6) return res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
     if (String(next) === String(current)) return res.status(400).json({ ok: false, error: 'New password must be different from the current password.' });
     a.passwordHash = hashPassword(next);
     a.mustChangePassword = false;
     a.tokenVersion = (a.tokenVersion || 1) + 1; // invalidate all existing sessions
-    saveAccount(a);
+    await saveAccount(a);
     res.json({ ok: true, token: makeToken(a) });
   } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Password change failed' }); }
 });
@@ -116,15 +122,15 @@ app.post('/api/auth/forgot', async (req, res) => {
     const { identifier = '' } = req.body || {};
     const key = clientKey(req, identifier);
     if (isBlocked(key, 5, 60 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again later.' });
-    const a = loadAccount();
+    const a = await loadAccount();
     const id = String(identifier).trim().toLowerCase();
     const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
     if (!match || !a.email) { recordFailure(key); return res.json({ ok: true, message: 'If that account exists, a reset code has been sent to its email.' }); }
     const code = randomCode();
     a.resetCodeHash = hashPassword(code);
     a.resetCodeExp = Date.now() + 15 * 60 * 1000;
-    saveAccount(a);
-    const s = (() => { try { return listTable('settings') || {}; } catch { return {}; } })();
+    await saveAccount(a);
+    const s = await (async () => { try { return (await listTable('settings')) || {}; } catch { return {}; } })();
     const smtp = {
       host: process.env.SMTP_HOST || s.smtpHost || '',
       port: Number(process.env.SMTP_PORT || s.smtpPort || 587),
@@ -147,12 +153,12 @@ app.post('/api/auth/forgot', async (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Could not send reset code' }); }
 });
 
-app.post('/api/auth/reset', (req, res) => {
+app.post('/api/auth/reset', async (req, res) => {
   try {
     const { identifier = '', code = '', newPassword = '' } = req.body || {};
     const key = clientKey(req, identifier);
     if (isBlocked(key, 5, 60 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again later.' });
-    const a = loadAccount();
+    const a = await loadAccount();
     const id = String(identifier).trim().toLowerCase();
     const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
     if (!match || !a.resetCodeHash || !a.resetCodeExp || Date.now() > a.resetCodeExp || !verifyPassword(code, a.resetCodeHash)) {
@@ -165,7 +171,7 @@ app.post('/api/auth/reset', (req, res) => {
     a.tokenVersion = (a.tokenVersion || 1) + 1;
     delete a.resetCodeHash;
     delete a.resetCodeExp;
-    saveAccount(a);
+    await saveAccount(a);
     clearFailures(key);
     res.json({ ok: true, message: 'Password reset successful. You can now sign in.' });
   } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Reset failed' }); }
@@ -307,37 +313,39 @@ app.post('/api/inbound-messages', (req, res) => {
   res.json({ ok: true, item });
 });
 
-// --- Database API (SQLite) ---
-app.get('/api/db/all', (_req, res) => {
-  try { res.json({ ok: true, data: getAllData() }); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+// --- Database API (SQLite or MySQL) ---
+app.get('/api/db/all', async (_req, res) => {
+  try { res.json({ ok: true, data: await getAllData() }); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
-app.get('/api/db/:table', (req, res) => {
+app.get('/api/db/:table', async (req, res) => {
   try {
     if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
-    res.json({ ok: true, data: listTable(req.params.table) });
+    res.json({ ok: true, data: await listTable(req.params.table) });
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
-app.put('/api/db/:table', (req, res) => {
+app.put('/api/db/:table', async (req, res) => {
   try {
     if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
-    res.json({ ok: true, data: replaceTable(req.params.table, req.body?.items ?? req.body) });
+    res.json({ ok: true, data: await replaceTable(req.params.table, req.body?.items ?? req.body) });
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
-app.post('/api/db/:table', (req, res) => {
+app.post('/api/db/:table', async (req, res) => {
   try {
     if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
-    res.json({ ok: true, data: upsertItem(req.params.table, req.body?.item ?? req.body) });
+    res.json({ ok: true, data: await upsertItem(req.params.table, req.body?.item ?? req.body) });
   } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
-app.delete('/api/db/:table/:id', (req, res) => {
-  try { res.json({ ok: true, ...deleteItem(req.params.table, req.params.id) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+app.delete('/api/db/:table/:id', async (req, res) => {
+  try { res.json({ ok: true, ...(await deleteItem(req.params.table, req.params.id)) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/health', async (_req, res) => {
+  try { res.json({ ok: true, driver, db: await ping() }); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
 
 // Serve frontend build (production web app)
 const distDir = path.join(__dirname, 'dist');
@@ -347,4 +355,9 @@ if (fs.existsSync(distDir)) {
 }
 
 const port = Number(process.env.PORT || 3001);
-app.listen(port, () => console.log(`PUSMS web app running on http://localhost:${port}`));
+app.listen(port, async () => {
+  console.log(`PUSMS web app running on http://localhost:${port}`);
+  console.log(`Database driver: ${driver}`);
+  try { await ping(); console.log('Database connection: OK'); }
+  catch (e) { console.log(`Database connection FAILED: ${e.message}`); }
+});
