@@ -1,5 +1,8 @@
 ﻿{
   "rewrites": [
-    { "source": "/((?!api(?:/|$)|assets/|pentecost-logo\\.jpg$|vite\\.svg$).*)", "destination": "/index.html" }
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
   ]
 }
