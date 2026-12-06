@@ -53,7 +53,8 @@ const normalizeSmsPhone = (v = '') => {
 export default async function handler(req) {
   if (req.method === 'OPTIONS') return json(200, { ok: true });
   const url = new URL(req.url, 'http://localhost');
-  const path = url.pathname.replace(/^\/api/, '') || '/';
+  const orig = req.headers.get('x-pathname') || url.searchParams.get('__path') || url.pathname;
+  const path = (orig.startsWith('/api') ? orig.replace(/^\/api/, '') : orig) || '/';
   try {
     if (path === '/health') return json(200, { ok: true, platform: 'vercel' });
 
@@ -155,4 +156,5 @@ export default async function handler(req) {
     return json(500, { ok: false, error: e.message || 'Server error' });
   }
 }
+
 
