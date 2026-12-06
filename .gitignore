@@ -8,3 +8,6 @@ pusms.db-shm
 pusms.db-wal
 .pusms-inbound.json
 .DS_Store
+
+# third-party local tooling (not part of the app)
+phpmyadmin/
