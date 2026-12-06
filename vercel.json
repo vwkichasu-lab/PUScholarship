@@ -1,8 +1,0 @@
-﻿{
-  "installCommand": "cd pu-scholarship-management-system && npm install",
-  "buildCommand": "cd pu-scholarship-management-system && npm run build",
-  "outputDirectory": "pu-scholarship-management-system/dist",
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
-  ]
-}
