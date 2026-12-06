@@ -1,4 +1,5 @@
 ﻿import type { Student, ScholarshipScheme, Award, AcademicRecord, MessageLog, User, GeneratedLetter, TrashItem, AppNotification, AppSettings } from '../types';
+import { apiFetch, getToken, setToken } from './http';
 
 const KEYS = {
   students: 'pusms_students_v2',
@@ -93,9 +94,11 @@ export const store = {
   _loaded: false,
   async init() {
     if (this._loaded) return;
+    if (!getToken()) { this._loaded = true; return; }
     try {
-      const r = await fetch('/api/db/all');
+      const r = await apiFetch('/api/db/all');
       const d = await r.json();
+      if (r.status === 401) { setToken(''); this._loaded = true; return; }
       if (d?.ok && d.data) {
         this._cache = d.data;
         // mirror to localStorage as offline cache
@@ -108,7 +111,6 @@ export const store = {
         if (Array.isArray(d.data.trash)) localStorage.setItem(KEYS.trash, JSON.stringify(d.data.trash));
         if (Array.isArray(d.data.notifications)) localStorage.setItem(KEYS.notifications, JSON.stringify(d.data.notifications));
         if (d.data.settings) localStorage.setItem(KEYS.settings, JSON.stringify(d.data.settings));
-        if (d.data.account) localStorage.setItem(KEYS.account, JSON.stringify(d.data.account));
       }
     } catch {
       // offline/fallback to localStorage
@@ -118,7 +120,7 @@ export const store = {
   _sync(table: string, items: any) {
     try { localStorage.setItem((KEYS as any)[table] || table, JSON.stringify(items)); } catch {}
     window.dispatchEvent(new Event('pusms-update'));
-    fetch(`/api/db/${table}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) }).catch(() => {});
+    apiFetch(`/api/db/${table}`, { method: 'PUT', body: JSON.stringify({ items }) }).catch(() => {});
   },
   _getTable<T>(table: keyof typeof KEYS, fallback: T): T {
     const c = this._cache?.[table as string];
@@ -149,20 +151,6 @@ export const store = {
     return u;
   },
   setUser: function(v: User | null) { try { localStorage.setItem(KEYS.user, JSON.stringify(v)); } catch {} window.dispatchEvent(new Event('pusms-update')); },
-  getAccount: function() {
-    const raw: any = this._getTable('account', null as any);
-    const base = { username: 'betty', email: 'pentvarsscholarship@gmail.com', password: 'password', mustChangePassword: true };
-    if (!raw) return base;
-    // migrate old shape
-    const migrated = {
-      username: raw.username || (raw.email === 'pentvarsscholarship@gmail.com' ? 'betty' : (raw.email?.split('@')[0] || 'betty')),
-      email: raw.email || base.email,
-      password: raw.password || base.password,
-      mustChangePassword: typeof raw.mustChangePassword === 'boolean' ? raw.mustChangePassword : (raw.password === 'password'),
-    };
-    return migrated;
-  },
-  setAccount: function(v: { username: string; email: string; password: string; mustChangePassword: boolean }) { this._cache = { ...(this._cache||{}), account: v }; this._sync('account', v); },
   uid,
   purgeExpiredTrash: function() {
     const now = Date.now();

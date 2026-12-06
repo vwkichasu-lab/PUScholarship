@@ -1,0 +1,85 @@
+import crypto from 'crypto';
+
+const KEYLEN = 64;
+
+// --- Password hashing (scrypt) ---
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, KEYLEN, { N: 16384, r: 8, p: 1 }).toString('hex');
+  return `scrypt$16384$${salt}$${hash}`;
+}
+
+export function verifyPassword(password, stored) {
+  if (!stored || typeof stored !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'scrypt') return false;
+  const [, n, salt, hash] = parts;
+  let test;
+  try {
+    test = crypto.scryptSync(String(password), salt, KEYLEN, { N: Number(n) || 16384, r: 8, p: 1 });
+  } catch {
+    return false;
+  }
+  const expected = Buffer.from(hash, 'hex');
+  return expected.length === test.length && crypto.timingSafeEqual(expected, test);
+}
+
+export function isHashed(stored) {
+  return typeof stored === 'string' && stored.startsWith('scrypt$');
+}
+
+// --- Signed session tokens (HMAC-SHA256) ---
+export function signToken(payload, secret) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyToken(token, secret) {
+  if (!token || typeof token !== 'string' || token.indexOf('.') === -1) return null;
+  const [body, sig] = token.split('.');
+  if (!body || !sig) return null;
+  const expect = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!payload || typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function newSecret() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function randomCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+// --- Login rate limiting (in-memory) ---
+const failures = new Map();
+
+function prune(key, windowMs) {
+  const now = Date.now();
+  const arr = (failures.get(key) || []).filter((t) => now - t < windowMs);
+  failures.set(key, arr);
+  return arr;
+}
+
+export function isBlocked(key, limit = 8, windowMs = 15 * 60 * 1000) {
+  return prune(key, windowMs).length >= limit;
+}
+
+export function recordFailure(key) {
+  const arr = failures.get(key) || [];
+  arr.push(Date.now());
+  failures.set(key, arr);
+}
+
+export function clearFailures(key) {
+  failures.delete(key);
+}

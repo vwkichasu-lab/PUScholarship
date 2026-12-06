@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Mail, MessageSquare, Phone, Send, Search, CheckCheck, Clock, Paperclip, Smile, MoreVertical, Star, Inbox, FileText, SendHorizontal, Trash2, RefreshCw, X, Minus, CornerUpLeft, CornerUpRight, ReplyAll, Pencil, Square, Archive, CheckSquare, MailOpen, ChevronDown, Printer, ExternalLink, Tag, ShieldAlert, ArrowLeft } from 'lucide-react';
 import { store } from '../lib/store';
+import { apiFetch } from '../lib/http';
 import type { MessageLog, Student } from '../types';
 
 type Tab = 'Email' | 'SMS';
@@ -81,7 +82,7 @@ export default function Communication() {
 
   const fetchInbound = async () => {
     try {
-      const r = await fetch('/api/inbound-messages');
+      const r = await apiFetch('/api/inbound-messages');
       const d = await r.json();
       if (d.ok) {
         const msgs = d.messages || [];
@@ -99,7 +100,7 @@ export default function Communication() {
   const fetchEmailInbox = async () => {
     setLoadingInbox(true);
     try {
-      const r = await fetch(`/api/email-inbox?user=${encodeURIComponent(settings.smtpUser)}&pass=${encodeURIComponent(settings.smtpPass)}`);
+      const r = await apiFetch(`/api/email-inbox?user=${encodeURIComponent(settings.smtpUser)}&pass=${encodeURIComponent(settings.smtpPass)}`);
       const d = await r.json();
       if (d.ok) {
         const msgs = d.messages || [];
@@ -265,7 +266,7 @@ export default function Communication() {
     try {
       const extra = msgCc.split(',').map((s:string)=>s.trim()).filter(Boolean);
       const bccs = msgBcc.split(',').map((s:string)=>s.trim()).filter(Boolean);
-      const r = await fetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: Array.from(new Set([...toEmails, ...extra])), bcc: bccs, subject: msgSubject || '(no subject)', text: msgBody, attachments: msgAtts, config: { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort, smtpUser: settings.smtpUser, smtpPass: settings.smtpPass, smtpFrom: settings.smtpUser } }) });
+      const r = await apiFetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: Array.from(new Set([...toEmails, ...extra])), bcc: bccs, subject: msgSubject || '(no subject)', text: msgBody, attachments: msgAtts, config: { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort, smtpUser: settings.smtpUser, smtpPass: settings.smtpPass, smtpFrom: settings.smtpUser } }) });
       const d = await r.json(); if (!r.ok || !d.ok) throw new Error(d.error || 'Email failed');
     } catch (e: any) { ok = false; err = e.message || 'Send failed'; }
     const recipientNames = [...targets.map(s => s.name), ...manual];
@@ -289,7 +290,7 @@ export default function Communication() {
     let ok = true; let err = '';
     try {
       for (const s of targets) {
-        const r = await fetch('/api/send-sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: s.phone, message: body, config: { smsProvider: settings.smsProvider, smsUrl: settings.smsGatewayUrl, smsKey: settings.smsApiKey, smsSenderId: settings.smsSenderId } }) });
+        const r = await apiFetch('/api/send-sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: s.phone, message: body, config: { smsProvider: settings.smsProvider, smsUrl: settings.smsGatewayUrl, smsKey: settings.smsApiKey, smsSenderId: settings.smsSenderId } }) });
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || 'SMS failed');
       }

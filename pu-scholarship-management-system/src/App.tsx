@@ -59,14 +59,16 @@ function ForcePasswordChange() {
 }
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, mustChangePassword } = useAuth();
+  const { user, mustChangePassword, ready } = useAuth();
+  if (!ready) return <div className="min-h-screen flex items-center justify-center bg-[#002855] text-white">Checking session...</div>;
   if (!user) return <Navigate to="/login" replace />;
   if (mustChangePassword) return <ForcePasswordChange />;
   return <>{children}</>;
 }
 
 function AppRoutes() {
-  const { user } = useAuth();
+  const { user, ready } = useAuth();
+  if (!ready) return <div className="min-h-screen flex items-center justify-center bg-[#002855] text-white">Loading PUSMS...</div>;
   return (
     <Routes>
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />

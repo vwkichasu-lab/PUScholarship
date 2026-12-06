@@ -35,16 +35,20 @@ export function listTable(table) {
 export function replaceTable(table, items) {
   if (!allowed.has(table)) throw new Error('Invalid table');
   const now = new Date().toISOString();
-  const tx = db.transaction(() => {
+  db.exec('BEGIN');
+  try {
     db.prepare(`DELETE FROM ${table}`).run();
     if (table === 'settings' || table === 'account') {
       if (items) db.prepare(`INSERT OR REPLACE INTO ${table} (key, data, updated_at) VALUES (?, ?, ?)`).run('main', JSON.stringify(items), now);
-      return;
+    } else {
+      const stmt = db.prepare(`INSERT OR REPLACE INTO ${table} (id, data, updated_at) VALUES (?, ?, ?)`);
+      for (const item of (items || [])) stmt.run(String(item.id || Math.random().toString(36).slice(2)), JSON.stringify(item), now);
     }
-    const stmt = db.prepare(`INSERT OR REPLACE INTO ${table} (id, data, updated_at) VALUES (?, ?, ?)`);
-    for (const item of (items || [])) stmt.run(String(item.id || Math.random().toString(36).slice(2)), JSON.stringify(item), now);
-  });
-  tx();
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
   return listTable(table);
 }
 
@@ -65,6 +69,6 @@ export function getAllData() {
   const out = {};
   for (const t of tables) out[t] = listTable(t);
   out.settings = listTable('settings');
-  out.account = listTable('account');
+  // account (password hashes) is intentionally NOT exposed here
   return out;
 }

@@ -3,6 +3,7 @@ import { Printer, FileText, Save, Upload, Mail, MessageCircle, Link2, Download, 
 import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { store, defaultLetterBody } from '../lib/store';
+import { apiFetch } from '../lib/http';
 import type { GeneratedLetter } from '../types';
 
 export default function Letters() {
@@ -119,7 +120,7 @@ export default function Letters() {
     const message = `Dear ${student.firstName || 'Student'}, your scholarship award letter (${reference}) is ready. Please contact the Scholarship Office for the official copy.`;
     try {
       const payload = { to: [student.email], subject: `Scholarship Award Letter - ${student.name}`, text: `${message}\n\nReference: ${reference}\nDate: ${letterDate}`, config: { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort, smtpUser: settings.smtpUser, smtpPass: settings.smtpPass, smtpFrom: settings.smtpUser } };
-      const r = await fetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const r = await apiFetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || 'Failed');
       setSendMsg('EMAIL sent from app.');
@@ -150,7 +151,7 @@ export default function Letters() {
       if (!node) throw new Error('Letter not found');
       const dataUrl = await withLetterheadForExport(async () => toPng(node, { cacheBust: true, pixelRatio: 2, backgroundColor: '#ffffff' }));
       const settings = store.getSettings();
-      const r = await fetch('/api/upload-drive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `${student.studentId || 'letter'}-scholarship-letter.png`, dataBase64: dataUrl, folder: settings.googleDriveFolder }) });
+      const r = await apiFetch('/api/upload-drive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: `${student.studentId || 'letter'}-scholarship-letter.png`, dataBase64: dataUrl, folder: settings.googleDriveFolder }) });
       const d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || 'Upload failed');
       const link = d.link || d.url || d.webViewLink || '';

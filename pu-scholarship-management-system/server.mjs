@@ -6,11 +6,173 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAllData, listTable, replaceTable, upsertItem, deleteItem } from './db.mjs';
+import { hashPassword, verifyPassword, isHashed, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures } from './auth.mjs';
 
 dotenv.config();
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
+
+// ---------------- Auth (server-side, hashed passwords + signed tokens) ----------------
+const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+function loadAccount() {
+  let a = null;
+  try { a = listTable('account'); } catch { a = null; }
+  if (!a || !a.username) {
+    a = {
+      username: 'betty',
+      email: 'pentvarsscholarship@gmail.com',
+      passwordHash: hashPassword('password'),
+      mustChangePassword: true,
+      tokenVersion: 1,
+      authSecret: newSecret(),
+    };
+    try { replaceTable('account', a); } catch {}
+    return a;
+  }
+  let dirty = false;
+  // migrate legacy plaintext password
+  if (!a.passwordHash && a.password) { a.passwordHash = hashPassword(a.password); delete a.password; dirty = true; }
+  if (!a.passwordHash) { a.passwordHash = hashPassword('password'); a.mustChangePassword = true; dirty = true; }
+  if (!a.authSecret) { a.authSecret = newSecret(); dirty = true; }
+  if (!a.tokenVersion) { a.tokenVersion = 1; dirty = true; }
+  if (typeof a.mustChangePassword !== 'boolean') { a.mustChangePassword = true; dirty = true; }
+  if (dirty) { try { replaceTable('account', a); } catch {} }
+  return a;
+}
+
+function saveAccount(a) { replaceTable('account', a); }
+
+function makeToken(a) {
+  return signToken({ sub: a.username, tv: a.tokenVersion, exp: Date.now() + TOKEN_TTL_MS }, a.authSecret);
+}
+
+function publicUser(a) {
+  return { name: 'Betty', username: a.username, email: a.email || '', role: 'Administrator', title: 'Scholarship Office' };
+}
+
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const a = loadAccount();
+  const payload = token ? verifyToken(token, a.authSecret) : null;
+  if (!payload || payload.sub !== a.username || payload.tv !== a.tokenVersion) {
+    return res.status(401).json({ ok: false, error: 'Not authenticated. Please sign in again.' });
+  }
+  req.auth = payload;
+  next();
+}
+
+function clientKey(req, identifier) {
+  const ip = (req.headers['x-forwarded-for'] || req.ip || 'local').toString().split(',')[0].trim();
+  return `${ip}|${(identifier || '').toLowerCase()}`;
+}
+
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const { identifier = '', password = '' } = req.body || {};
+    const key = clientKey(req, identifier);
+    if (isBlocked(key)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again in 15 minutes.' });
+    const a = loadAccount();
+    const id = String(identifier).trim().toLowerCase();
+    const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
+    if (!match || !verifyPassword(password, a.passwordHash)) {
+      recordFailure(key);
+      return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
+    }
+    clearFailures(key);
+    res.json({ ok: true, token: makeToken(a), user: publicUser(a), mustChangePassword: !!a.mustChangePassword });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Login failed' }); }
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  const a = loadAccount();
+  res.json({ ok: true, user: publicUser(a), mustChangePassword: !!a.mustChangePassword });
+});
+
+app.post('/api/auth/change-password', requireAuth, (req, res) => {
+  try {
+    const { current = '', next = '' } = req.body || {};
+    const a = loadAccount();
+    if (!verifyPassword(current, a.passwordHash)) return res.status(400).json({ ok: false, error: 'Current password is incorrect.' });
+    if (String(next).length < 6) return res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
+    if (String(next) === String(current)) return res.status(400).json({ ok: false, error: 'New password must be different from the current password.' });
+    a.passwordHash = hashPassword(next);
+    a.mustChangePassword = false;
+    a.tokenVersion = (a.tokenVersion || 1) + 1; // invalidate all existing sessions
+    saveAccount(a);
+    res.json({ ok: true, token: makeToken(a) });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Password change failed' }); }
+});
+
+app.post('/api/auth/logout', requireAuth, (req, res) => {
+  res.json({ ok: true });
+});
+
+// Forgot password: email a one-time code to the account email
+app.post('/api/auth/forgot', async (req, res) => {
+  try {
+    const { identifier = '' } = req.body || {};
+    const key = clientKey(req, identifier);
+    if (isBlocked(key, 5, 60 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again later.' });
+    const a = loadAccount();
+    const id = String(identifier).trim().toLowerCase();
+    const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
+    if (!match || !a.email) { recordFailure(key); return res.json({ ok: true, message: 'If that account exists, a reset code has been sent to its email.' }); }
+    const code = randomCode();
+    a.resetCodeHash = hashPassword(code);
+    a.resetCodeExp = Date.now() + 15 * 60 * 1000;
+    saveAccount(a);
+    const s = (() => { try { return listTable('settings') || {}; } catch { return {}; } })();
+    const smtp = {
+      host: process.env.SMTP_HOST || s.smtpHost || '',
+      port: Number(process.env.SMTP_PORT || s.smtpPort || 587),
+      user: process.env.SMTP_USER || s.smtpUser || '',
+      pass: process.env.SMTP_PASS || s.smtpPass || '',
+      from: process.env.SMTP_FROM || process.env.SMTP_USER || s.smtpUser || '',
+    };
+    if (!smtp.host || !smtp.user) {
+      recordFailure(key);
+      return res.status(500).json({ ok: false, error: 'Password reset email is not configured. Ask the administrator to reset your password.' });
+    }
+    const transporter = nodemailer.createTransport({ host: smtp.host, port: smtp.port, secure: smtp.port === 465, auth: smtp.pass ? { user: smtp.user, pass: smtp.pass } : undefined });
+    await transporter.sendMail({
+      from: smtp.from || smtp.user,
+      to: a.email,
+      subject: 'PUSMS password reset code',
+      text: `Your PUSMS password reset code is: ${code}\n\nIt expires in 15 minutes. If you did not request this, ignore this email.`,
+    });
+    res.json({ ok: true, message: 'If that account exists, a reset code has been sent to its email.' });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Could not send reset code' }); }
+});
+
+app.post('/api/auth/reset', (req, res) => {
+  try {
+    const { identifier = '', code = '', newPassword = '' } = req.body || {};
+    const key = clientKey(req, identifier);
+    if (isBlocked(key, 5, 60 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again later.' });
+    const a = loadAccount();
+    const id = String(identifier).trim().toLowerCase();
+    const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
+    if (!match || !a.resetCodeHash || !a.resetCodeExp || Date.now() > a.resetCodeExp || !verifyPassword(code, a.resetCodeHash)) {
+      recordFailure(key);
+      return res.status(400).json({ ok: false, error: 'Invalid or expired reset code.' });
+    }
+    if (String(newPassword).length < 6) return res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
+    a.passwordHash = hashPassword(newPassword);
+    a.mustChangePassword = false;
+    a.tokenVersion = (a.tokenVersion || 1) + 1;
+    delete a.resetCodeHash;
+    delete a.resetCodeExp;
+    saveAccount(a);
+    clearFailures(key);
+    res.json({ ok: true, message: 'Password reset successful. You can now sign in.' });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Reset failed' }); }
+});
+
+// Everything below requires a valid session
+app.use(['/api/db', '/api/send-email', '/api/send-sms', '/api/upload-drive', '/api/email-inbox', '/api/inbound-messages'], requireAuth);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const inboundFile = path.join(__dirname, '.pusms-inbound.json');
@@ -151,15 +313,24 @@ app.get('/api/db/all', (_req, res) => {
 });
 
 app.get('/api/db/:table', (req, res) => {
-  try { res.json({ ok: true, data: listTable(req.params.table) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+  try {
+    if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
+    res.json({ ok: true, data: listTable(req.params.table) });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
 app.put('/api/db/:table', (req, res) => {
-  try { res.json({ ok: true, data: replaceTable(req.params.table, req.body?.items ?? req.body) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+  try {
+    if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
+    res.json({ ok: true, data: replaceTable(req.params.table, req.body?.items ?? req.body) });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
 app.post('/api/db/:table', (req, res) => {
-  try { res.json({ ok: true, data: upsertItem(req.params.table, req.body?.item ?? req.body) }); } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
+  try {
+    if (req.params.table === 'account') return res.status(403).json({ ok: false, error: 'Not allowed' });
+    res.json({ ok: true, data: upsertItem(req.params.table, req.body?.item ?? req.body) });
+  } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
 });
 
 app.delete('/api/db/:table/:id', (req, res) => {

@@ -1,11 +1,10 @@
 ﻿import { useState } from 'react';
 import { Save, KeyRound, UserCircle } from 'lucide-react';
 import { useAuth } from '../lib/auth';
-import { store } from '../lib/store';
 
 export default function Account() {
   const { user, changePassword } = useAuth();
-  const account = store.getAccount();
+  const account = { username: user?.username || '', email: user?.email || '' };
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
