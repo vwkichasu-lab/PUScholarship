@@ -17,7 +17,7 @@ import RecycleBin from './pages/RecycleBin';
 import Account from './pages/Account';
 import { AuthProvider, useAuth } from './lib/auth';
 import { store } from './lib/store';
-import { Lock, KeyRound, AlertCircle } from 'lucide-react';
+import { Lock, KeyRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 function ForcePasswordChange() {
   const { changePassword } = useAuth();
@@ -26,6 +26,12 @@ function ForcePasswordChange() {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showCur, setShowCur] = useState(false);
+  const [showNext, setShowNext] = useState(false);
+  const [showConf, setShowConf] = useState(false);
+  const eye = (vis: boolean, toggle: () => void) => (
+    <button type="button" onClick={toggle} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1">{vis ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
+  );
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setError('');
     if (next !== confirm) { setError('Passwords do not match.'); return; }
@@ -42,9 +48,9 @@ function ForcePasswordChange() {
         <p className="text-slate-500 mt-2 text-sm">For security, you must change the default password before continuing.</p>
         {error && <div className="mt-4 flex items-center gap-2 bg-red-50 text-red-600 p-3 rounded-lg text-sm"><AlertCircle size={16} />{error}</div>}
         <form onSubmit={submit} className="mt-5 space-y-4">
-          <label className="block text-sm"><span className="block text-slate-600 mb-1">Current Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={current} onChange={e=>setCurrent(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required /></div></label>
-          <label className="block text-sm"><span className="block text-slate-600 mb-1">New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={next} onChange={e=>setNext(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" placeholder="At least 6 characters" required /></div></label>
-          <label className="block text-sm"><span className="block text-slate-600 mb-1">Confirm New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={confirm} onChange={e=>setConfirm(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required /></div></label>
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">Current Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type={showCur ? 'text' : 'password'} value={current} onChange={e=>setCurrent(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required />{eye(showCur, () => setShowCur(v => !v))}</div></label>
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type={showNext ? 'text' : 'password'} value={next} onChange={e=>setNext(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" placeholder="At least 6 characters" required />{eye(showNext, () => setShowNext(v => !v))}</div></label>
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">Confirm New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type={showConf ? 'text' : 'password'} value={confirm} onChange={e=>setConfirm(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required />{eye(showConf, () => setShowConf(v => !v))}</div></label>
           <button type="submit" disabled={saving} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] disabled:opacity-50">{saving ? 'Saving...' : 'Change Password'}</button>
         </form>
       </div>
@@ -104,5 +110,6 @@ export default function App() {
     </AuthProvider>
   );
 }
+
 
 

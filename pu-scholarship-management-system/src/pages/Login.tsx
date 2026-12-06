@@ -1,18 +1,21 @@
 ﻿import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound } from 'lucide-react';
+import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import NeuralBackground from '../components/NeuralBackground';
 
 export default function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<'login' | 'forgot'>('login');
   const [resetUsername, setResetUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [resetMsg, setResetMsg] = useState('');
   const { login, resetPassword } = useAuth();
   const navigate = useNavigate();
@@ -58,6 +61,12 @@ export default function Login() {
     { top: '70%', left: '42%', size: 80, opacity: 0.04 },
     { top: '18%', right: '32%', size: 75, opacity: 0.04 },
   ];
+
+  const eyeBtn = (visible: boolean, toggle: () => void, label: string) => (
+    <button type="button" onClick={toggle} aria-label={label} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1">
+      {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+    </button>
+  );
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#0F172A] relative overflow-hidden">
@@ -106,7 +115,8 @@ export default function Login() {
                   <label className="block text-sm font-medium text-slate-700 mb-1">Password</label>
                   <div className="relative">
                     <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="Enter your password" autoComplete="current-password" required />
+                    <input type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="Enter your password" autoComplete="current-password" required />
+                    {eyeBtn(showPassword, () => setShowPassword(v => !v), showPassword ? 'Hide password' : 'Show password')}
                   </div>
                 </div>
                 <div className="flex justify-end"><button type="button" onClick={() => { setMode('forgot'); setError(''); setResetMsg(''); setResetUsername(username); }} className="text-sm text-[#004080] hover:underline">Forgot password?</button></div>
@@ -120,11 +130,11 @@ export default function Login() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">New Password</label>
-                  <div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="At least 6 characters" required /></div>
+                  <div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type={showNew ? 'text' : 'password'} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="At least 6 characters" required />{eyeBtn(showNew, () => setShowNew(v => !v), showNew ? 'Hide password' : 'Show password')}</div>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Confirm New Password</label>
-                  <div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" required /></div>
+                  <div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type={showConfirm ? 'text' : 'password'} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full pl-10 pr-11 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" required />{eyeBtn(showConfirm, () => setShowConfirm(v => !v), showConfirm ? 'Hide password' : 'Show password')}</div>
                 </div>
                 <button type="submit" disabled={loading} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] transition-colors disabled:opacity-50">{loading ? 'Resetting...' : 'Reset Password'}</button>
               </div>
