@@ -2,6 +2,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import Login from './pages/Login';
+import Landing from './pages/Landing';
 import Dashboard from './pages/Dashboard';
 import Students from './pages/Students';
 import Schemes from './pages/Schemes';
@@ -63,25 +64,29 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+      <Route path="/welcome" element={user ? <Navigate to="/" replace /> : <Landing />} />
       <Route path="/*" element={
-        <ProtectedRoute>
-          <Layout>
-            <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/students" element={<Students />} />
-              <Route path="/schemes" element={<Schemes />} />
-              <Route path="/awards" element={<Awards />} />
-              <Route path="/letters" element={<Letters />} />
-              <Route path="/letter-history" element={<LetterHistory />} />
-              <Route path="/monitoring" element={<Monitoring />} />
-              <Route path="/communication" element={<Communication />} />
-              <Route path="/reports" element={<Reports />} />
-              <Route path="/recycle-bin" element={<RecycleBin />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="/account" element={<Account />} />
-            </Routes>
-          </Layout>
-        </ProtectedRoute>
+        user ? (
+          <ProtectedRoute>
+            <Layout>
+              <Routes>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/students" element={<Students />} />
+                <Route path="/schemes" element={<Schemes />} />
+                <Route path="/awards" element={<Awards />} />
+                <Route path="/letters" element={<Letters />} />
+                <Route path="/letter-history" element={<LetterHistory />} />
+                <Route path="/monitoring" element={<Monitoring />} />
+                <Route path="/communication" element={<Communication />} />
+                <Route path="/reports" element={<Reports />} />
+                <Route path="/recycle-bin" element={<RecycleBin />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/account" element={<Account />} />
+              </Routes>
+            </Layout>
+          </ProtectedRoute>
+        ) : <Landing />
       } />
     </Routes>
   );
@@ -99,3 +104,5 @@ export default function App() {
     </AuthProvider>
   );
 }
+
+

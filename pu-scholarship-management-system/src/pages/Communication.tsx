@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Mail, MessageSquare, Phone, Send, Search, CheckCheck, Clock, Paperclip, Smile, MoreVertical, Star, Inbox, FileText, SendHorizontal, Trash2, RefreshCw, X, Minus, CornerUpLeft, CornerUpRight, ReplyAll, Pencil, Square, Archive, CheckSquare, MailOpen, ChevronDown, Printer, ExternalLink, Tag, ShieldAlert, ArrowLeft } from 'lucide-react';
@@ -691,3 +691,4 @@ export default function Communication() {
     </div>
   );
 }
+
