@@ -22,7 +22,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const id = username.trim().toLowerCase();
     const okUser = id === (account.username || '').trim().toLowerCase() || id === (account.email || '').trim().toLowerCase();
     if (!okUser || password !== account.password) {
-      throw new Error('Invalid username or password. (First login: username "betty", password "password")');
+      throw new Error('Invalid username or password.');
     }
     const u: User = { name: 'Betty', email: account.email || 'pentvarsscholarship@gmail.com', role: 'Administrator', title: 'Scholarship Office' };
     store.setUser(u);
