@@ -38,7 +38,8 @@ export default function Account() {
         <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900 mb-4 flex items-center gap-2"><UserCircle size={18} className="text-[#004080]" /> Account Details</h2>
           <dl className="space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-slate-500">Name</dt><dd className="font-medium text-slate-900">{user?.name}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Name</dt><dd className="font-medium text-slate-900">{user?.name || 'Betty'}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Username</dt><dd className="font-medium text-slate-900">{account.username || 'betty'}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Email</dt><dd className="font-medium text-slate-900">{account.email}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Role</dt><dd className="font-medium text-slate-900">{user?.role}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Office</dt><dd className="font-medium text-slate-900">{user?.title}</dd></div>
@@ -59,3 +60,4 @@ export default function Account() {
     </div>
   );
 }
+

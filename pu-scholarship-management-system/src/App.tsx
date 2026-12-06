@@ -16,10 +16,45 @@ import RecycleBin from './pages/RecycleBin';
 import Account from './pages/Account';
 import { AuthProvider, useAuth } from './lib/auth';
 import { store } from './lib/store';
+import { Lock, KeyRound, AlertCircle } from 'lucide-react';
+
+function ForcePasswordChange() {
+  const { changePassword } = useAuth();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); setError('');
+    if (next !== confirm) { setError('Passwords do not match.'); return; }
+    setSaving(true);
+    try { await changePassword(current, next); }
+    catch (err: any) { setError(err.message || 'Failed to change password.'); }
+    finally { setSaving(false); }
+  };
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#0F172A] px-4">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8">
+        <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-4"><KeyRound size={24} /></div>
+        <h1 className="text-2xl font-bold text-slate-900">Change your password</h1>
+        <p className="text-slate-500 mt-2 text-sm">For security, you must change the default password before continuing.</p>
+        {error && <div className="mt-4 flex items-center gap-2 bg-red-50 text-red-600 p-3 rounded-lg text-sm"><AlertCircle size={16} />{error}</div>}
+        <form onSubmit={submit} className="mt-5 space-y-4">
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">Current Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={current} onChange={e=>setCurrent(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required /></div></label>
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={next} onChange={e=>setNext(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" placeholder="At least 6 characters" required /></div></label>
+          <label className="block text-sm"><span className="block text-slate-600 mb-1">Confirm New Password</span><div className="relative"><Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="password" value={confirm} onChange={e=>setConfirm(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#004080]" required /></div></label>
+          <button type="submit" disabled={saving} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] disabled:opacity-50">{saving ? 'Saving...' : 'Change Password'}</button>
+        </form>
+      </div>
+    </div>
+  );
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
+  const { user, mustChangePassword } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
+  if (mustChangePassword) return <ForcePasswordChange />;
   return <>{children}</>;
 }
 

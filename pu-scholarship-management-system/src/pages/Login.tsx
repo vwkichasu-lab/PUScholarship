@@ -1,16 +1,16 @@
 ﻿import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Mail, Lock, AlertCircle, ArrowLeft, KeyRound } from 'lucide-react';
+import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import NeuralBackground from '../components/NeuralBackground';
 
 export default function Login() {
-  const [email, setEmail] = useState('pentvarsscholarship@gmail.com');
-  const [password, setPassword] = useState('password');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<'login' | 'forgot'>('login');
-  const [resetEmail, setResetEmail] = useState('pentvarsscholarship@gmail.com');
+  const [resetUsername, setResetUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetMsg, setResetMsg] = useState('');
@@ -23,7 +23,7 @@ export default function Login() {
     setLoading(true);
     try {
       await new Promise((r) => setTimeout(r, 250));
-      await login(email, password);
+      await login(username, password);
       navigate('/', { replace: true });
     } catch (err: any) {
       setError(err.message || 'Unable to sign in.');
@@ -38,10 +38,10 @@ export default function Login() {
     if (newPassword !== confirmPassword) { setError('Passwords do not match.'); return; }
     setLoading(true);
     try {
-      await resetPassword(resetEmail, newPassword);
+      await resetPassword(resetUsername, newPassword);
       setResetMsg('Password reset successful. You can now sign in.');
-      setPassword(newPassword);
-      setEmail(resetEmail);
+      setUsername(resetUsername);
+      setPassword('');
       setTimeout(() => { setMode('login'); setError(''); }, 900);
     } catch (err: any) { setError(err.message || 'Reset failed.'); }
     finally { setLoading(false); }
@@ -96,27 +96,27 @@ export default function Login() {
             {mode === 'login' ? (
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Email</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Username</label>
                   <div className="relative">
-                    <Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="pentvarsscholarship@gmail.com" required />
+                    <UserIcon size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="Enter your username" autoComplete="username" required />
                   </div>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Password</label>
                   <div className="relative">
                     <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="••••••••" required />
+                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="Enter your password" autoComplete="current-password" required />
                   </div>
                 </div>
-                <div className="flex justify-end"><button type="button" onClick={() => { setMode('forgot'); setError(''); setResetMsg(''); setResetEmail(email || 'pentvarsscholarship@gmail.com'); }} className="text-sm text-[#004080] hover:underline">Forgot password?</button></div>
+                <div className="flex justify-end"><button type="button" onClick={() => { setMode('forgot'); setError(''); setResetMsg(''); setResetUsername(username); }} className="text-sm text-[#004080] hover:underline">Forgot password?</button></div>
                 <button type="submit" disabled={loading} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] transition-colors disabled:opacity-50">{loading ? 'Signing in...' : 'Sign In'}</button>
               </div>
             ) : (
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Account Email</label>
-                  <div className="relative"><Mail size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="email" value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" required /></div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Username</label>
+                  <div className="relative"><UserIcon size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input type="text" value={resetUsername} onChange={(e) => setResetUsername(e.target.value)} className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition" placeholder="Enter your username" required /></div>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">New Password</label>
@@ -129,8 +129,6 @@ export default function Login() {
                 <button type="submit" disabled={loading} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] transition-colors disabled:opacity-50">{loading ? 'Resetting...' : 'Reset Password'}</button>
               </div>
             )}
-
-
           </form>
         </div>
       </div>

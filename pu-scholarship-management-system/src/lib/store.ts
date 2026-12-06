@@ -149,8 +149,20 @@ export const store = {
     return u;
   },
   setUser: function(v: User | null) { try { localStorage.setItem(KEYS.user, JSON.stringify(v)); } catch {} window.dispatchEvent(new Event('pusms-update')); },
-  getAccount: function() { return this._getTable('account', { email: 'pentvarsscholarship@gmail.com', password: 'password' }); },
-  setAccount: function(v: { email: string; password: string }) { this._cache = { ...(this._cache||{}), account: v }; this._sync('account', v); },
+  getAccount: function() {
+    const raw: any = this._getTable('account', null as any);
+    const base = { username: 'betty', email: 'pentvarsscholarship@gmail.com', password: 'password', mustChangePassword: true };
+    if (!raw) return base;
+    // migrate old shape
+    const migrated = {
+      username: raw.username || (raw.email === 'pentvarsscholarship@gmail.com' ? 'betty' : (raw.email?.split('@')[0] || 'betty')),
+      email: raw.email || base.email,
+      password: raw.password || base.password,
+      mustChangePassword: typeof raw.mustChangePassword === 'boolean' ? raw.mustChangePassword : (raw.password === 'password'),
+    };
+    return migrated;
+  },
+  setAccount: function(v: { username: string; email: string; password: string; mustChangePassword: boolean }) { this._cache = { ...(this._cache||{}), account: v }; this._sync('account', v); },
   uid,
   purgeExpiredTrash: function() {
     const now = Date.now();
@@ -180,3 +192,4 @@ export const store = {
     return item;
   },
 };
+
