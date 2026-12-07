@@ -11,3 +11,5 @@ pusms.db-wal
 
 # third-party local tooling (not part of the app)
 phpmyadmin/
+.vercel
+.env*
