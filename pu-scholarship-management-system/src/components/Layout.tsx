@@ -6,11 +6,12 @@ import {
   LayoutDashboard, Users, GraduationCap, Award, BookOpenCheck,
   MessageSquare, BarChart3, Settings, LogOut, ChevronLeft, ChevronRight,
   ArrowLeft, ArrowRight, Bell, FileText, Trash2, History, UserCircle,
+  UserCog, Activity, ShieldCheck,
 } from 'lucide-react';
-import { useAuth } from '../lib/auth';
+import { useAuth, isSuperAdmin } from '../lib/auth';
 import { store } from '../lib/store';
 
-const navItems = [
+const baseNavItems = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/students', label: 'Students & Beneficiaries', icon: Users },
   { path: '/schemes', label: 'Scholarship Schemes', icon: GraduationCap },
@@ -25,6 +26,13 @@ const navItems = [
   { path: '/account', label: 'My Account', icon: UserCircle },
 ];
 
+// Super-administrator only: user management, audit trail and system control.
+const adminNavItems = [
+  { path: '/admin/users', label: 'User Management', icon: UserCog },
+  { path: '/admin/activity', label: 'Activity Log', icon: Activity },
+  { path: '/admin/system', label: 'System Control', icon: ShieldCheck },
+];
+
 export default function Layout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -33,6 +41,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout: doLogout } = useAuth();
+  const navItems = isSuperAdmin(user) ? [...baseNavItems, ...adminNavItems] : baseNavItems;
   const logoUrl = '/pentecost-logo.jpg';
   const visibleNotifications = notifications.filter((n) => !n.read && !/^(Email sent|Email failed|SMS sent|SMS failed|Letter email sent)$/i.test(n.title || ''));
   const unread = visibleNotifications.length;

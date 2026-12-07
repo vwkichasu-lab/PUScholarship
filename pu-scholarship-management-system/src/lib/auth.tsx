@@ -108,3 +108,8 @@ export function useAuth() {
   if (!c) throw new Error('useAuth must be used inside AuthProvider');
   return c;
 }
+
+/** True only for the developer / super-administrator role. */
+export function isSuperAdmin(u: User | null | undefined): boolean {
+  return u?.roleKey === 'super_admin';
+}

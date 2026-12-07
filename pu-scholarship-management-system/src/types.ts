@@ -166,4 +166,48 @@ export interface User {
   email: string;
   role: string;
   title: string;
+  id?: string;
+  /** machine-readable role: 'super_admin' | 'admin' */
+  roleKey?: 'super_admin' | 'admin';
+}
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: 'super_admin' | 'admin';
+  status: 'active' | 'disabled';
+  mustChangePassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string | null;
+  hasPassword: boolean;
+}
+
+export interface ActivityEntry {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  target: string;
+  detail: string;
+  level: 'info' | 'warn' | 'error';
+  ip: string;
+}
+
+export interface SystemInfo {
+  now: string;
+  platform: string;
+  region: string;
+  nodeVersion: string;
+  uptimeSec: number;
+  memoryMB: number;
+  database: { configured: boolean; driver: string; table: string };
+  integrations: Record<string, boolean>;
+  users: { total: number; active: number; superAdmins: number; pendingPasswordChange: number };
+  activity: { total: number; errors: number; warnings: number; cap: number };
+  tableCounts: Record<string, number>;
+  settingsPresent: boolean;
+  rateLimit: string;
 }

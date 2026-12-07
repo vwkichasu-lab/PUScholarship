@@ -15,7 +15,10 @@ import Letters from './pages/Letters';
 import LetterHistory from './pages/LetterHistory';
 import RecycleBin from './pages/RecycleBin';
 import Account from './pages/Account';
-import { AuthProvider, useAuth } from './lib/auth';
+import AdminUsers from './pages/admin/Users';
+import AdminActivity from './pages/admin/Activity';
+import AdminSystem from './pages/admin/System';
+import { AuthProvider, useAuth, isSuperAdmin } from './lib/auth';
 import { store } from './lib/store';
 import { Lock, KeyRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
@@ -66,6 +69,13 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/** Console pages are reachable only by the developer / super administrator. */
+function SuperAdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (!isSuperAdmin(user)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
 function AppRoutes() {
   const { user, ready } = useAuth();
   if (!ready) return <div className="min-h-screen flex items-center justify-center bg-[#002855] text-white">Loading PUSMS...</div>;
@@ -91,6 +101,9 @@ function AppRoutes() {
                 <Route path="/recycle-bin" element={<RecycleBin />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/account" element={<Account />} />
+                <Route path="/admin/users" element={<SuperAdminRoute><AdminUsers /></SuperAdminRoute>} />
+                <Route path="/admin/activity" element={<SuperAdminRoute><AdminActivity /></SuperAdminRoute>} />
+                <Route path="/admin/system" element={<SuperAdminRoute><AdminSystem /></SuperAdminRoute>} />
               </Routes>
             </Layout>
           </ProtectedRoute>
