@@ -11,7 +11,8 @@ import {
 import { useAuth, isSuperAdmin } from '../lib/auth';
 import { store } from '../lib/store';
 
-const baseNavItems = [
+// Scholarship workspace: used by administrators who run the scheme day to day.
+const workspaceNavItems = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/students', label: 'Students & Beneficiaries', icon: Users },
   { path: '/schemes', label: 'Scholarship Schemes', icon: GraduationCap },
@@ -26,11 +27,21 @@ const baseNavItems = [
   { path: '/account', label: 'My Account', icon: UserCircle },
 ];
 
-// Super-administrator only: user management, audit trail and system control.
+// Super-administrator only: accounts, audit trail and system control.
 const adminNavItems = [
   { path: '/admin/users', label: 'User Management', icon: UserCog },
   { path: '/admin/activity', label: 'Activity Log', icon: Activity },
   { path: '/admin/system', label: 'System Control', icon: ShieldCheck },
+];
+
+// The system administrator runs the console, not the scholarship workspace —
+// no students, schemes, awards, letters, monitoring, communication or reports.
+const superAdminNavItems = [
+  { path: '/', label: 'Dashboard', icon: LayoutDashboard },
+  ...adminNavItems,
+  { path: '/recycle-bin', label: 'Recycle Bin', icon: Trash2 },
+  { path: '/settings', label: 'Settings', icon: Settings },
+  { path: '/account', label: 'My Account', icon: UserCircle },
 ];
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -41,7 +52,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout: doLogout } = useAuth();
-  const navItems = isSuperAdmin(user) ? [...baseNavItems, ...adminNavItems] : baseNavItems;
+  const navItems = isSuperAdmin(user) ? superAdminNavItems : workspaceNavItems;
   const logoUrl = '/pentecost-logo.jpg';
   const visibleNotifications = notifications.filter((n) => !n.read && !/^(Email sent|Email failed|SMS sent|SMS failed|Letter email sent)$/i.test(n.title || ''));
   const unread = visibleNotifications.length;

@@ -2,9 +2,13 @@ import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Users, GraduationCap, Award, Clock, CheckCircle2, TrendingUp, ArrowRight, Mail } from 'lucide-react';
 import { store } from '../lib/store';
+import { useAuth, isSuperAdmin } from '../lib/auth';
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // The system administrator has no workspace to open: show the figures, not the doors.
+  const canOpenWorkspace = !isSuperAdmin(user);
   const students = store.getStudents();
   const schemes = store.getSchemes();
   const awards = store.getAwards();
@@ -43,27 +47,37 @@ export default function Dashboard() {
           <h1 className="text-3xl font-bold text-slate-900 mt-1">Scholarship Management Dashboard</h1>
           <p className="text-slate-500 mt-1">Track beneficiaries, awards, renewals, and communications in one place.</p>
         </div>
-        <div className="flex gap-2">
-          <button onClick={() => navigate('/students')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366] shadow-sm transition-all">
-            <Users size={16} /> Manage Students
-          </button>
-          <button onClick={() => navigate('/communication')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/80 backdrop-blur border border-slate-200 text-slate-700 rounded-xl text-sm font-medium hover:bg-white transition-all">
-            <Mail size={16} /> Communication
-          </button>
-        </div>
+        {canOpenWorkspace && (
+          <div className="flex gap-2">
+            <button onClick={() => navigate('/students')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366] shadow-sm transition-all">
+              <Users size={16} /> Manage Students
+            </button>
+            <button onClick={() => navigate('/communication')} className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/80 backdrop-blur border border-slate-200 text-slate-700 rounded-xl text-sm font-medium hover:bg-white transition-all">
+              <Mail size={16} /> Communication
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {cards.map((c) => {
           const Icon = c.icon;
-          return (
-            <button key={c.label} onClick={() => navigate(c.to)} className="text-left bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-4 shadow-sm transition-all hover:shadow-lg hover:-translate-y-0.5 hover:bg-white/90">
+          const cardCls = canOpenWorkspace
+            ? 'text-left bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-4 shadow-sm transition-all hover:shadow-lg hover:-translate-y-0.5 hover:bg-white/90'
+            : 'text-left bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-4 shadow-sm';
+          const body = (
+            <>
               <div className="flex items-center justify-between">
                 <div className={`${c.bg} ${c.color} w-10 h-10 rounded-xl flex items-center justify-center`}><Icon size={20} /></div>
                 <span className="text-2xl font-bold text-slate-900">{c.value}</span>
               </div>
               <p className="text-sm text-slate-500 mt-3">{c.label}</p>
-            </button>
+            </>
+          );
+          return canOpenWorkspace ? (
+            <button key={c.label} onClick={() => navigate(c.to)} className={cardCls}>{body}</button>
+          ) : (
+            <div key={c.label} className={cardCls}>{body}</div>
           );
         })}
       </div>
@@ -88,7 +102,7 @@ export default function Dashboard() {
         <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200/70 flex items-center justify-between">
             <div className="flex items-center gap-2"><Users size={18} className="text-[#004080]" /><h2 className="font-semibold text-slate-900">Recent Beneficiaries</h2></div>
-            <button onClick={() => navigate('/students')} className="text-xs text-[#004080] hover:underline flex items-center gap-1">View all <ArrowRight size={12} /></button>
+            {canOpenWorkspace && <button onClick={() => navigate('/students')} className="text-xs text-[#004080] hover:underline flex items-center gap-1">View all <ArrowRight size={12} /></button>}
           </div>
           <div className="divide-y divide-slate-100">
             {recentStudents.map((s) => (
@@ -106,7 +120,7 @@ export default function Dashboard() {
         <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200/70 flex items-center justify-between">
             <div className="flex items-center gap-2"><Award size={18} className="text-[#004080]" /><h2 className="font-semibold text-slate-900">Recent Awards</h2></div>
-            <button onClick={() => navigate('/awards')} className="text-xs text-[#004080] hover:underline flex items-center gap-1">View all <ArrowRight size={12} /></button>
+            {canOpenWorkspace && <button onClick={() => navigate('/awards')} className="text-xs text-[#004080] hover:underline flex items-center gap-1">View all <ArrowRight size={12} /></button>}
           </div>
           <div className="divide-y divide-slate-100">
             {recentAwards.map((a) => (
@@ -122,16 +136,18 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="bg-[#002855]/90 text-white rounded-2xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4 shadow-lg">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-[#E0A000]/20 text-[#E0A000] flex items-center justify-center"><TrendingUp size={22} /></div>
-          <div>
-            <p className="font-semibold">Scholarship operations at a glance</p>
-            <p className="text-sm text-blue-100/80">Monitor beneficiaries, track awards, record communication, and generate reports.</p>
+      {canOpenWorkspace && (
+        <div className="bg-[#002855]/90 text-white rounded-2xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4 shadow-lg">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-[#E0A000]/20 text-[#E0A000] flex items-center justify-center"><TrendingUp size={22} /></div>
+            <div>
+              <p className="font-semibold">Scholarship operations at a glance</p>
+              <p className="text-sm text-blue-100/80">Monitor beneficiaries, track awards, record communication, and generate reports.</p>
+            </div>
           </div>
+          <button onClick={() => navigate('/reports')} className="px-4 py-2.5 bg-[#E0A000] text-[#002855] rounded-xl text-sm font-semibold hover:bg-[#d39500]">View Reports</button>
         </div>
-        <button onClick={() => navigate('/reports')} className="px-4 py-2.5 bg-[#E0A000] text-[#002855] rounded-xl text-sm font-semibold hover:bg-[#d39500]">View Reports</button>
-      </div>
+      )}
     </div>
   );
 }

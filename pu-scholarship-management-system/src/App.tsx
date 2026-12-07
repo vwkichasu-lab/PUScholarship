@@ -76,6 +76,17 @@ function SuperAdminRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * The scholarship workspace is not part of the system administrator's console.
+ * Students, schemes, awards, letters, monitoring, communication and reports are
+ * hidden from (and routed away from) the developer account.
+ */
+function WorkspaceRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (isSuperAdmin(user)) return <Navigate to="/admin/users" replace />;
+  return <>{children}</>;
+}
+
 function AppRoutes() {
   const { user, ready } = useAuth();
   if (!ready) return <div className="min-h-screen flex items-center justify-center bg-[#002855] text-white">Loading PUSMS...</div>;
@@ -90,14 +101,14 @@ function AppRoutes() {
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/students" element={<Students />} />
-                <Route path="/schemes" element={<Schemes />} />
-                <Route path="/awards" element={<Awards />} />
-                <Route path="/letters" element={<Letters />} />
-                <Route path="/letter-history" element={<LetterHistory />} />
-                <Route path="/monitoring" element={<Monitoring />} />
-                <Route path="/communication" element={<Communication />} />
-                <Route path="/reports" element={<Reports />} />
+                <Route path="/students" element={<WorkspaceRoute><Students /></WorkspaceRoute>} />
+                <Route path="/schemes" element={<WorkspaceRoute><Schemes /></WorkspaceRoute>} />
+                <Route path="/awards" element={<WorkspaceRoute><Awards /></WorkspaceRoute>} />
+                <Route path="/letters" element={<WorkspaceRoute><Letters /></WorkspaceRoute>} />
+                <Route path="/letter-history" element={<WorkspaceRoute><LetterHistory /></WorkspaceRoute>} />
+                <Route path="/monitoring" element={<WorkspaceRoute><Monitoring /></WorkspaceRoute>} />
+                <Route path="/communication" element={<WorkspaceRoute><Communication /></WorkspaceRoute>} />
+                <Route path="/reports" element={<WorkspaceRoute><Reports /></WorkspaceRoute>} />
                 <Route path="/recycle-bin" element={<RecycleBin />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/account" element={<Account />} />
