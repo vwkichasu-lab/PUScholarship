@@ -6,17 +6,46 @@ const TABLES = ['students', 'schemes', 'awards', 'academics', 'messages', 'lette
 const SINGLE = ['settings', 'account'];
 const ALLOWED = new Set([...TABLES, ...SINGLE, 'messages_inbound']);
 
-const json = (status, body, extraHeaders = {}) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      ...extraHeaders,
-    },
-  });
+const CORS = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: CORS });
+
+// ---- Vercel Node runtime compat -------------------------------------------------
+// Vercel's nodejs runtime hands us a plain-object `req.headers` (no .get()) and a
+// Node-style `res`. Support both that and the Web-standard Request/Response shape.
+
+function getHeader(req, name) {
+  const h = req.headers;
+  if (!h) return '';
+  if (typeof h.get === 'function') return h.get(name) || '';
+  const v = h[name.toLowerCase()];
+  return Array.isArray(v) ? v[0] : v || '';
+}
+
+async function readBody(req) {
+  try {
+    if (typeof req.json === 'function') return await req.json();
+    if (req.body !== undefined && req.body !== null) {
+      if (typeof req.body === 'string') return req.body ? JSON.parse(req.body) : {};
+      return req.body;
+    }
+    if (typeof req.text === 'function') {
+      const t = await req.text();
+      return t ? JSON.parse(t) : {};
+    }
+    const chunks = [];
+    for await (const c of req) chunks.push(Buffer.from(c));
+    const t = Buffer.concat(chunks).toString('utf8');
+    return t ? JSON.parse(t) : {};
+  } catch {
+    return {};
+  }
+}
 
 function getSql() {
   const url = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
@@ -74,12 +103,12 @@ const makeToken = (a) => signToken({ sub: a.username, tv: a.tokenVersion, exp: D
 const publicUser = (a) => ({ name: 'Betty', username: a.username, email: a.email || '', role: 'Administrator', title: 'Scholarship Office' });
 
 function bearer(req) {
-  const h = req.headers.get('authorization') || '';
+  const h = getHeader(req, 'authorization');
   return h.startsWith('Bearer ') ? h.slice(7) : '';
 }
 
 function clientKey(req, identifier) {
-  const ip = (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'local').split(',')[0].trim();
+  const ip = (getHeader(req, 'x-forwarded-for') || getHeader(req, 'x-real-ip') || 'local').split(',')[0].trim();
   return `${ip}|${String(identifier || '').toLowerCase()}`;
 }
 
@@ -136,23 +165,24 @@ async function sendMail(c, { to, bcc, subject, text, html, attachments = [] }) {
   });
 }
 
-export default async function handler(req) {
+async function handle(req) {
   if (req.method === 'OPTIONS') return json(200, { ok: true });
-  const url = new URL(req.url, 'http://localhost');
-  const orig = req.headers.get('x-pathname') || url.searchParams.get('__path') || url.pathname;
+
+  const rawUrl = String(req.url || '/');
+  const url = new URL(rawUrl, 'http://localhost');
+  const orig = getHeader(req, 'x-pathname') || url.searchParams.get('__path') || url.pathname;
   const path = (orig.startsWith('/api') ? orig.replace(/^\/api/, '') : orig) || '/';
 
   try {
     if (path === '/health') return json(200, { ok: true, platform: 'vercel' });
 
-    const isAuthRoute = path.startsWith('/auth/');
     const sql = (path !== '/auth/login' && path !== '/auth/forgot' && path !== '/auth/reset' && path !== '/health') ? getSql() : null;
     if (sql) await ensure(sql);
 
     // ----- Auth routes -----
     if (path === '/auth/login' && req.method === 'POST') {
       const s = getSql(); await ensure(s);
-      const { identifier = '', password = '' } = await req.json().catch(() => ({}));
+      const { identifier = '', password = '' } = await readBody(req);
       const key = clientKey(req, identifier);
       if (isBlocked(key)) return json(429, { ok: false, error: 'Too many attempts. Try again in 15 minutes.' });
       const a = await loadAccount(s);
@@ -177,7 +207,7 @@ export default async function handler(req) {
       const s = getSql(); await ensure(s);
       const a = await requireAuth(req, s);
       if (!a) return json(401, { ok: false, error: 'Not authenticated. Please sign in again.' });
-      const { current = '', next = '' } = await req.json().catch(() => ({}));
+      const { current = '', next = '' } = await readBody(req);
       if (!verifyPassword(current, a.passwordHash)) return json(400, { ok: false, error: 'Current password is incorrect.' });
       if (String(next).length < 6) return json(400, { ok: false, error: 'New password must be at least 6 characters.' });
       if (String(next) === String(current)) return json(400, { ok: false, error: 'New password must be different from the current password.' });
@@ -192,7 +222,7 @@ export default async function handler(req) {
 
     if (path === '/auth/forgot' && req.method === 'POST') {
       const s = getSql(); await ensure(s);
-      const { identifier = '' } = await req.json().catch(() => ({}));
+      const { identifier = '' } = await readBody(req);
       const key = clientKey(req, identifier);
       if (isBlocked(key, 5, 60 * 60 * 1000)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
       const a = await loadAccount(s);
@@ -227,7 +257,7 @@ export default async function handler(req) {
 
     if (path === '/auth/reset' && req.method === 'POST') {
       const s = getSql(); await ensure(s);
-      const { identifier = '', code = '', newPassword = '' } = await req.json().catch(() => ({}));
+      const { identifier = '', code = '', newPassword = '' } = await readBody(req);
       const key = clientKey(req, identifier);
       if (isBlocked(key, 5, 60 * 60 * 1000)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
       const a = await loadAccount(s);
@@ -255,7 +285,7 @@ export default async function handler(req) {
 
     // Email
     if (path === '/send-email' && req.method === 'POST') {
-      const { to, bcc, subject, text, html, attachments = [], config = {} } = await req.json();
+      const { to, bcc, subject, text, html, attachments = [], config = {} } = await readBody(req);
       const c = { ...cfg(), ...config };
       if (!c.smtpHost || !c.smtpUser) return json(400, { ok: false, error: 'SMTP not configured. Set SMTP_HOST and SMTP_USER in env/Settings.' });
       const info = await sendMail(c, { to, bcc, subject, text, html, attachments });
@@ -264,14 +294,14 @@ export default async function handler(req) {
 
     // SMS
     if (path === '/send-sms' && req.method === 'POST') {
-      const { to, message, config = {} } = await req.json();
+      const { to, message, config = {} } = await readBody(req);
       const c = { ...cfg(), ...config };
       const provider = (config.smsProvider || process.env.SMS_PROVIDER || (/arkesel/i.test(c.smsUrl || '') ? 'arkesel' : 'generic')).toLowerCase();
       const sender = config.smsSenderId || process.env.SMS_SENDER_ID || 'PUSMS';
       if (!c.smsUrl) return json(400, { ok: false, error: 'SMS gateway not configured. Set SMS Gateway URL/API key in Settings.' });
       if (!c.smsKey) return json(400, { ok: false, error: 'SMS API key not configured. Add it in Settings.' });
       let sendUrl = c.smsUrl;
-      let headers = { 'Content-Type': 'application/json' };
+      const headers = { 'Content-Type': 'application/json' };
       let body;
       const phone = normalizeSmsPhone(to);
       if (provider === 'arkesel') {
@@ -296,7 +326,7 @@ export default async function handler(req) {
     }
 
     if (path === '/inbound-messages' && req.method === 'POST') {
-      const payload = await req.json().catch(() => ({}));
+      const payload = await readBody(req);
       const item = { id: `in-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, type: payload.type || 'SMS', from: payload.from || '', fromName: payload.fromName || payload.from || '', subject: payload.subject || '', body: payload.body || payload.message || '', at: payload.at || new Date().toISOString() };
       const items = (await getTable(sql, 'messages_inbound')) || [];
       const next = [item, ...(Array.isArray(items) ? items : [])].slice(0, 500);
@@ -305,7 +335,7 @@ export default async function handler(req) {
     }
 
     if (path === '/upload-drive' && req.method === 'POST') {
-      const { name, dataBase64, folder, config = {} } = await req.json();
+      const { name, dataBase64, folder, config = {} } = await readBody(req);
       const uploadUrl = process.env.GOOGLE_DRIVE_UPLOAD_URL || config.googleDriveUploadUrl || '';
       if (!uploadUrl) return json(400, { ok: false, error: 'Google Drive upload not configured. Set GOOGLE_DRIVE_UPLOAD_URL.' });
       const r = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, dataBase64, folder: folder || process.env.GOOGLE_DRIVE_FOLDER || config.googleDriveFolder || '' }) });
@@ -333,13 +363,13 @@ export default async function handler(req) {
       if (table === 'account') return json(403, { ok: false, error: 'Not allowed' });
       if (req.method === 'GET') return json(200, { ok: true, data: await getTable(sql, table) });
       if (req.method === 'PUT') {
-        const body = await req.json().catch(() => ({}));
+        const body = await readBody(req);
         const items = body?.items ?? body;
         const saved = await setTable(sql, table, items);
         return json(200, { ok: true, data: saved });
       }
       if (req.method === 'POST') {
-        const body = await req.json().catch(() => ({}));
+        const body = await readBody(req);
         const item = body?.item ?? body;
         if (!TABLES.includes(table)) return json(400, { ok: false, error: 'Invalid table' });
         const list = await getTable(sql, table);
@@ -359,4 +389,17 @@ export default async function handler(req) {
   } catch (e) {
     return json(500, { ok: false, error: e.message || 'Server error' });
   }
+}
+
+export default async function handler(req, res) {
+  const response = await handle(req);
+  // Node-style (Vercel nodejs runtime): write to res
+  if (res && typeof res.end === 'function' && !res.headersSent) {
+    res.statusCode = response.status;
+    response.headers.forEach((value, key) => { try { res.setHeader(key, value); } catch {} });
+    res.end(await response.text());
+    return;
+  }
+  // Web-standard runtime: return the Response
+  return response;
 }
