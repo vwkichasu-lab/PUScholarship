@@ -16,7 +16,8 @@ const LEVEL_STYLE: Record<string, { chip: string; dot: string }> = {
 };
 
 // Human labels for the raw action codes recorded by the server.
-const ACTION_LABEL: Record<string, string> = {
+// Exported so the dashboard can reuse them.
+export const ACTION_LABEL: Record<string, string> = {
   'login.success': 'Signed in',
   'login.failed': 'Failed sign-in',
   'login.blocked': 'Sign-in blocked (rate limit)',
