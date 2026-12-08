@@ -1,6 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import nodemailer from 'nodemailer';
-import { hashPassword, verifyPassword, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures } from './auth.mjs';
+import { hashPassword, verifyPassword, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures, retryAfterSeconds, LOCK_LIMIT, LOCK_WINDOW_MS } from './auth.mjs';
 
 const TABLES = ['students', 'schemes', 'awards', 'academics', 'messages', 'letters', 'trash', 'notifications'];
 const SINGLE = ['settings', 'account'];
@@ -302,6 +302,32 @@ async function sendMail(c, { to, bcc, subject, text, html, attachments = [] }) {
 // ---------------- Super-admin helpers ----------------
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/i;
 
+// Best-effort security alert to every active super administrator when a
+// sign-in locks after 3 wrong passwords. Failure to send must never block
+// the lockout itself — the Activity Log entry is the guaranteed record.
+async function notifyLockout(users, identifier, ip) {
+  const devs = (Array.isArray(users) ? users : []).filter((u) => u && u.role === 'super_admin' && u.status === 'active' && u.email);
+  if (!devs.length) return;
+  const c = cfg();
+  if (!c.smtpHost || !c.smtpUser) return;
+  try {
+    await sendMail(c, {
+      to: devs.map((d) => d.email),
+      subject: 'PUSMS security alert — sign-in locked after 3 failed attempts',
+      text: [
+        'A PUSMS sign-in has been locked after 3 failed password attempts.',
+        '',
+        `Account attempted: ${identifier || '(blank)'}`,
+        `Time (UTC): ${nowISO()}`,
+        `IP address: ${ip || 'unknown'}`,
+        '',
+        `Sign-in for this address is locked for ${LOCK_WINDOW_MS / 60000} minutes.`,
+        'If this was not the account owner, reset their password from User Management (My Account console).',
+      ].join('\n'),
+    });
+  } catch { /* email is best effort — the Activity Log already records the lock */ }
+}
+
 function validateNewUser(b) {
   const username = String(b.username || '').trim();
   const email = String(b.email || '').trim();
@@ -364,7 +390,7 @@ async function systemInfo(sql) {
     },
     tableCounts,
     settingsPresent: !!settings,
-    rateLimit: 'In-memory per serverless instance (not global across regions).',
+    rateLimit: '3 wrong passwords lock sign-in for 15 minutes (per IP + username, in-memory per serverless instance).',
   };
 }
 
@@ -394,22 +420,43 @@ async function handle(req, forcedPath, sqlRef) {
       const key = clientKey(req, identifier);
       const ip = clientIp(req);
       if (isBlocked(key)) {
-        await logActivity(s, { actor: 'anonymous', action: 'login.blocked', target: String(identifier), level: 'warn', ip });
-        return json(429, { ok: false, error: 'Too many attempts. Try again in 15 minutes.' });
+        const retryAfter = retryAfterSeconds(key);
+        await logActivity(s, { actor: 'anonymous', action: 'login.blocked', target: String(identifier), detail: `locked for ${Math.ceil(retryAfter / 60)} more min`, level: 'warn', ip });
+        return json(429, {
+          ok: false,
+          error: 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.',
+          retryAfter,
+        });
       }
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
       if (!u || u.status !== 'active' || !verifyPassword(password, u.passwordHash)) {
-        recordFailure(key);
+        const fails = recordFailure(key);
         await logActivity(s, {
           actor: u ? u.username : 'unknown',
           action: 'login.failed',
           target: String(identifier),
-          detail: u && u.status !== 'active' ? 'account disabled' : 'invalid credentials',
+          detail: u && u.status !== 'active' ? 'account disabled' : `invalid credentials (${fails}/${LOCK_LIMIT})`,
           level: 'warn',
           ip,
         });
-        return json(401, { ok: false, error: 'Invalid username or password.' });
+        if (fails >= LOCK_LIMIT) {
+          await logActivity(s, {
+            actor: u ? u.username : 'unknown',
+            action: 'login.locked',
+            target: String(identifier),
+            detail: `${LOCK_LIMIT} failed passwords in 15 minutes — sign-in locked for 15 minutes`,
+            level: 'error',
+            ip,
+          });
+          notifyLockout(users, String(identifier), ip).catch(() => {});
+          return json(429, {
+            ok: false,
+            error: `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`,
+            retryAfter: LOCK_WINDOW_MS / 1000,
+          });
+        }
+        return json(401, { ok: false, error: 'Invalid username or password.', attemptsLeft: LOCK_LIMIT - fails });
       }
       clearFailures(key);
       u.lastLoginAt = nowISO();

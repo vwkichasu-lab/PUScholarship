@@ -1,13 +1,23 @@
-﻿import { createContext, useContext, useState, useEffect } from 'react';
+﻿import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
+import { Clock } from 'lucide-react';
 import { store } from './store';
 import { apiJSON, setToken, getToken } from './http';
 import type { User } from '../types';
+
+// Auto sign-out policy: after 15 minutes with no mouse, keyboard, touch or
+// scroll activity the session ends. A warning modal appears 1 minute before.
+const IDLE_LIMIT_MS = 15 * 60 * 1000;
+const IDLE_WARN_MS = 14 * 60 * 1000;
+const IDLE_CHECK_MS = 5000;
+const IDLE_EVENTS = ['mousedown', 'keydown', 'wheel', 'touchstart', 'scroll'] as const;
 
 type AuthCtx = {
   user: User | null;
   mustChangePassword: boolean;
   ready: boolean;
+  sessionNotice: string;
+  dismissSessionNotice: () => void;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   changePassword: (current: string, next: string) => Promise<void>;
@@ -20,6 +30,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => (getToken() ? store.getUser() : null));
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [ready, setReady] = useState(!getToken());
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [idleWarning, setIdleWarning] = useState(false);
+  const lastActiveRef = useRef(Date.now());
+  const logoutRef = useRef<() => void>(() => {});
 
   // Validate the stored session with the server on mount
   useEffect(() => {
@@ -57,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(d.token);
     setUser(d.user);
     setMustChangePassword(!!d.mustChangePassword);
+    setSessionNotice('');
     store.setUser(d.user);
     store._loaded = false;
     await store.init();
@@ -67,9 +82,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken('');
     setUser(null);
     setMustChangePassword(false);
+    setIdleWarning(false);
     store.setUser(null);
     if (t) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${t}` } }).catch(() => {});
   };
+
+  // Keep the watchdog's logout handle fresh across renders
+  useEffect(() => { logoutRef.current = logout; });
+
+  // Idle-session watchdog: runs only while someone is signed in. Any mouse,
+  // keyboard, touch or scroll activity resets the 15-minute countdown; a
+  // warning modal appears 1 minute before the automatic sign-out.
+  useEffect(() => {
+    if (!user) { setIdleWarning(false); return; }
+    lastActiveRef.current = Date.now();
+    setIdleWarning(false);
+    const onActivity = () => { lastActiveRef.current = Date.now(); setIdleWarning(false); };
+    IDLE_EVENTS.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+    const timer = window.setInterval(() => {
+      const idle = Date.now() - lastActiveRef.current;
+      if (idle >= IDLE_LIMIT_MS) {
+        window.clearInterval(timer);
+        setIdleWarning(false);
+        setSessionNotice('idle');
+        logoutRef.current();
+      } else if (idle >= IDLE_WARN_MS) {
+        setIdleWarning(true);
+      }
+    }, IDLE_CHECK_MS);
+    return () => {
+      window.clearInterval(timer);
+      IDLE_EVENTS.forEach((ev) => window.removeEventListener(ev, onActivity));
+    };
+  }, [user]);
 
   const changePassword = async (current: string, next: string) => {
     const d = await apiJSON('/api/auth/change-password', {
@@ -96,9 +141,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return d.message || 'Password reset successful.';
   };
 
+  const staySignedIn = () => {
+    lastActiveRef.current = Date.now();
+    setIdleWarning(false);
+  };
+
+  const signOutNow = () => {
+    setIdleWarning(false);
+    setSessionNotice('');
+    logoutRef.current();
+  };
+
   return (
-    <Ctx.Provider value={{ user, mustChangePassword, ready, login, logout, changePassword, resetPassword, forgotPassword }}>
+    <Ctx.Provider value={{
+      user, mustChangePassword, ready, sessionNotice,
+      dismissSessionNotice: () => setSessionNotice(''),
+      login, logout, changePassword, resetPassword, forgotPassword,
+    }}>
       {children}
+
+      {/* In-app idle warning — no browser dialogs anywhere in PUSMS */}
+      {idleWarning && user && (
+        <div className="fixed inset-0 z-[80] bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4" onClick={staySignedIn}>
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 relative" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3 pr-8">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-amber-50 text-amber-600"><Clock size={20} /></div>
+              <div>
+                <h3 className="font-semibold text-slate-800">Session expiring</h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  You have been inactive for 14 minutes. You will be signed out automatically in 1 minute — your unsaved work would be lost.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 mt-5">
+              <button onClick={signOutNow} className="px-4 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 border border-slate-200">Sign out now</button>
+              <button onClick={staySignedIn} className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-[#004080] hover:bg-[#003366]">Stay signed in</button>
+            </div>
+          </div>
+        </div>
+      )}
     </Ctx.Provider>
   );
 }

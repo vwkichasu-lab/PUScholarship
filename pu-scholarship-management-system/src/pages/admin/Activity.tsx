@@ -21,6 +21,7 @@ export const ACTION_LABEL: Record<string, string> = {
   'login.success': 'Signed in',
   'login.failed': 'Failed sign-in',
   'login.blocked': 'Sign-in blocked (rate limit)',
+  'login.locked': 'Sign-in locked (3 failed attempts)',
   logout: 'Signed out',
   'password.changed': 'Password changed',
   'password.change_failed': 'Password change failed',

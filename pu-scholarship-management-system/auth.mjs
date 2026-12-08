@@ -61,7 +61,12 @@ export function randomCode() {
 }
 
 // --- Login rate limiting (in-memory) ---
+// Policy: 3 wrong passwords within 15 minutes locks sign-in for the rest of
+// the window. The lock is per client IP + identifier, so one person mistyping
+// their own password cannot lock out other users.
 const failures = new Map();
+export const LOCK_LIMIT = 3;
+export const LOCK_WINDOW_MS = 15 * 60 * 1000;
 
 function prune(key, windowMs) {
   const now = Date.now();
@@ -70,14 +75,24 @@ function prune(key, windowMs) {
   return arr;
 }
 
-export function isBlocked(key, limit = 8, windowMs = 15 * 60 * 1000) {
+export function isBlocked(key, limit = LOCK_LIMIT, windowMs = LOCK_WINDOW_MS) {
   return prune(key, windowMs).length >= limit;
 }
 
-export function recordFailure(key) {
-  const arr = failures.get(key) || [];
+/** Records a failed attempt and returns the failure count within the window. */
+export function recordFailure(key, windowMs = LOCK_WINDOW_MS) {
+  const arr = prune(key, windowMs);
   arr.push(Date.now());
   failures.set(key, arr);
+  return arr.length;
+}
+
+/** Seconds until the key drops below the limit (0 when not blocked). */
+export function retryAfterSeconds(key, limit = LOCK_LIMIT, windowMs = LOCK_WINDOW_MS) {
+  const arr = prune(key, windowMs);
+  if (arr.length < limit) return 0;
+  const oldest = arr[arr.length - limit];
+  return Math.max(1, Math.ceil((oldest + windowMs - Date.now()) / 1000));
 }
 
 export function clearFailures(key) {

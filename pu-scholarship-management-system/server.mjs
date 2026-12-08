@@ -6,7 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAllData, listTable, replaceTable, upsertItem, deleteItem, driver, ping } from './db.mjs';
-import { hashPassword, verifyPassword, isHashed, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures } from './auth.mjs';
+import { hashPassword, verifyPassword, isHashed, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures, retryAfterSeconds, LOCK_LIMIT, LOCK_WINDOW_MS } from './auth.mjs';
 
 dotenv.config();
 const app = express();
@@ -77,13 +77,26 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const { identifier = '', password = '' } = req.body || {};
     const key = clientKey(req, identifier);
-    if (isBlocked(key)) return res.status(429).json({ ok: false, error: 'Too many attempts. Try again in 15 minutes.' });
+    if (isBlocked(key)) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.',
+        retryAfter: retryAfterSeconds(key),
+      });
+    }
     const a = await loadAccount();
     const id = String(identifier).trim().toLowerCase();
     const match = id === String(a.username || '').toLowerCase() || id === String(a.email || '').toLowerCase();
     if (!match || !verifyPassword(password, a.passwordHash)) {
-      recordFailure(key);
-      return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
+      const fails = recordFailure(key);
+      if (fails >= LOCK_LIMIT) {
+        return res.status(429).json({
+          ok: false,
+          error: `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`,
+          retryAfter: LOCK_WINDOW_MS / 1000,
+        });
+      }
+      return res.status(401).json({ ok: false, error: 'Invalid username or password.', attemptsLeft: LOCK_LIMIT - fails });
     }
     clearFailures(key);
     res.json({ ok: true, token: makeToken(a), user: publicUser(a), mustChangePassword: !!a.mustChangePassword });

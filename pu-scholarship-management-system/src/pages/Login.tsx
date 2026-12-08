@@ -1,8 +1,10 @@
-﻿import { useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff } from 'lucide-react';
+import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff, Clock } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import NeuralBackground from '../components/NeuralBackground';
+
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -19,18 +21,38 @@ export default function Login() {
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [resetMsg, setResetMsg] = useState('');
-  const { login, resetPassword, forgotPassword } = useAuth();
+  const [lockUntil, setLockUntil] = useState(0);
+  const [, setLockTick] = useState(0);
+  const { login, resetPassword, forgotPassword, sessionNotice, dismissSessionNotice } = useAuth();
   const navigate = useNavigate();
+
+  const lockedFor = lockUntil > Date.now() ? Math.ceil((lockUntil - Date.now()) / 1000) : 0;
+
+  // Tick once a second while a lockout is counting down
+  useEffect(() => {
+    if (!lockUntil) return;
+    const id = window.setInterval(() => {
+      if (Date.now() >= lockUntil) setLockUntil(0);
+      else setLockTick((t) => t + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [lockUntil]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    dismissSessionNotice();
+    if (lockedFor > 0) return;
     setLoading(true);
     try {
       await login(username, password);
       navigate('/', { replace: true });
     } catch (err: any) {
-      setError(err.message || 'Unable to sign in.');
+      let msg = err.message || 'Unable to sign in.';
+      const left = err.data?.attemptsLeft;
+      if (left && err.status === 401) msg += ` ${left} attempt${left === 1 ? '' : 's'} remaining before a 15-minute lock.`;
+      setError(msg);
+      if (err.status === 429 && err.data?.retryAfter) setLockUntil(Date.now() + Number(err.data.retryAfter) * 1000);
     } finally {
       setLoading(false);
     }
@@ -112,7 +134,20 @@ export default function Login() {
               {mode === 'forgot' && <button type="button" onClick={() => { setMode('login'); setError(''); setResetMsg(''); setResetStep('send'); }} className="text-sm text-[#004080] hover:underline inline-flex items-center gap-1"><ArrowLeft size={14}/> Back</button>}
             </div>
 
-            {error && <div className="flex items-center gap-2 bg-red-50 text-red-600 p-3 rounded-lg mb-4 text-sm"><AlertCircle size={16} /> {error}</div>}
+            {sessionNotice === 'idle' && mode === 'login' && (
+              <div className="flex items-center gap-2 bg-sky-50 text-sky-700 p-3 rounded-lg mb-4 text-sm border border-sky-100">
+                <Clock size={16} /> You were signed out after 15 minutes of inactivity. Please sign in again.
+              </div>
+            )}
+            {error && (
+              <div className={`flex items-start gap-2 p-3 rounded-lg mb-4 text-sm ${lockedFor > 0 ? 'bg-amber-50 text-amber-700 border border-amber-100' : 'bg-red-50 text-red-600'}`}>
+                {lockedFor > 0 ? <Lock size={16} className="mt-0.5 shrink-0" /> : <AlertCircle size={16} className="mt-0.5 shrink-0" />}
+                <span>
+                  {error}
+                  {lockedFor > 0 && <strong className="block mt-1 font-semibold">Locked — you can try again in {mmss(lockedFor)}.</strong>}
+                </span>
+              </div>
+            )}
             {resetMsg && <div className="flex items-center gap-2 bg-emerald-50 text-emerald-700 p-3 rounded-lg mb-4 text-sm"><KeyRound size={16} /> {resetMsg}</div>}
 
             {mode === 'login' ? (
@@ -133,7 +168,7 @@ export default function Login() {
                   </div>
                 </div>
                 <div className="flex justify-end"><button type="button" onClick={() => { setMode('forgot'); setError(''); setResetMsg(''); setResetUsername(username); }} className="text-sm text-[#004080] hover:underline">Forgot password?</button></div>
-                <button type="submit" disabled={loading} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] transition-colors disabled:opacity-50">{loading ? 'Signing in...' : 'Sign In'}</button>
+                <button type="submit" disabled={loading || lockedFor > 0} className="w-full bg-[#004080] text-white py-2.5 rounded-lg font-medium hover:bg-[#003366] transition-colors disabled:opacity-50">{lockedFor > 0 ? `Locked (${mmss(lockedFor)})` : loading ? 'Signing in...' : 'Sign In'}</button>
               </div>
             ) : resetStep === 'send' ? (
               <div className="space-y-4">
