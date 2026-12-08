@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff, Clock } from 'lucide-react';
+import { User as UserIcon, Lock, AlertCircle, ArrowLeft, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { apiJSON } from '../lib/http';
 import NeuralBackground from '../components/NeuralBackground';
@@ -29,7 +29,7 @@ export default function Login() {
   const [unlockIdent, setUnlockIdent] = useState('');
   const [unlockCode, setUnlockCode] = useState('');
   const [unlockTicket, setUnlockTicket] = useState('');
-  const { login, resetPassword, forgotPassword, sessionNotice, dismissSessionNotice } = useAuth();
+  const { login, resetPassword, forgotPassword } = useAuth();
   const navigate = useNavigate();
 
   const lockedFor = lockUntil > Date.now() ? Math.ceil((lockUntil - Date.now()) / 1000) : 0;
@@ -47,7 +47,6 @@ export default function Login() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    dismissSessionNotice();
     if (lockedFor > 0) return;
     setLoading(true);
     try {
@@ -202,11 +201,6 @@ export default function Login() {
               )}
             </div>
 
-            {sessionNotice === 'idle' && mode === 'login' && (
-              <div className="flex items-center gap-2 bg-sky-50 text-sky-700 p-3 rounded-lg mb-4 text-sm border border-sky-100">
-                <Clock size={16} /> You were signed out after 30 minutes of inactivity. Please sign in again.
-              </div>
-            )}
             {mode === 'login' && lockedFor > 0 ? (
               <div className="flex items-center gap-2 bg-amber-50 text-amber-700 p-3 rounded-lg mb-4 text-sm border border-amber-100">
                 <Lock size={16} className="shrink-0" /> Try again in {mmss(lockedFor)}.

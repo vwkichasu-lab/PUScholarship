@@ -30,8 +30,7 @@ type AuthCtx = {
   user: User | null;
   mustChangePassword: boolean;
   ready: boolean;
-  sessionNotice: string;
-  dismissSessionNotice: () => void;
+
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   changePassword: (current: string, next: string) => Promise<void>;
@@ -44,7 +43,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => (getToken() ? store.getUser() : null));
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [ready, setReady] = useState(!getToken());
-  const [sessionNotice, setSessionNotice] = useState('');
   const [idleWarning, setIdleWarning] = useState(false);
   const lastActiveRef = useRef(Date.now());
   const logoutRef = useRef<() => void>(() => {});
@@ -60,7 +58,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       setMustChangePassword(false);
       store.setUser(null);
-      setSessionNotice('idle');
     }
   }, []);
 
@@ -100,7 +97,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(d.token);
     setUser(d.user);
     setMustChangePassword(!!d.mustChangePassword);
-    setSessionNotice('');
     touchLastActive();
     store.setUser(d.user);
     store._loaded = false;
@@ -136,7 +132,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (idle >= IDLE_LIMIT_MS) {
         window.clearInterval(timer);
         setIdleWarning(false);
-        setSessionNotice('idle');
         logoutRef.current();
       } else if (idle >= IDLE_WARN_MS) {
         setIdleWarning(true);
@@ -182,14 +177,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOutNow = () => {
     setIdleWarning(false);
-    setSessionNotice('');
     logoutRef.current();
   };
 
   return (
     <Ctx.Provider value={{
-      user, mustChangePassword, ready, sessionNotice,
-      dismissSessionNotice: () => setSessionNotice(''),
+      user, mustChangePassword, ready,
       login, logout, changePassword, resetPassword, forgotPassword,
     }}>
       {children}
