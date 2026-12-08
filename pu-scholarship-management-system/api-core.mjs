@@ -76,6 +76,42 @@ async function deleteRaw(sql, key) {
   await sql`DELETE FROM pusms_store WHERE key = ${key}`;
 }
 
+// ---- durable login lockout (shared across serverless instances) ----
+// The in-memory counters in auth.mjs only cover one instance; Vercel may serve
+// consecutive attempts from different instances, so the authoritative 3-strike
+// state lives in the database under a key that is NOT in ALLOWED (never
+// exposed through /db/all or /db/:table).
+const LOCKS_KEY = 'loginLocks';
+
+async function readLocks(sql) {
+  try {
+    const v = await readRaw(sql, LOCKS_KEY);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return null; // null = unreadable; caller falls back to memory
+  }
+}
+async function writeLocks(sql, locks) {
+  try { await writeRaw(sql, LOCKS_KEY, locks); } catch { /* never break login on a lock write */ }
+}
+function pruneLocks(locks, key, entry) {
+  const now = Date.now();
+  const merged = { ...(locks || {}) };
+  if (key) merged[key] = entry;
+  const out = {};
+  for (const [k, v] of Object.entries(merged)) {
+    if (!v || typeof v !== 'object') continue;
+    const alive = (v.lockedUntil || 0) > now || now - (v.lastFailAt || 0) < LOCK_WINDOW_MS;
+    if (alive) out[k] = v;
+  }
+  const keys = Object.keys(out);
+  if (keys.length > 200) {
+    keys.sort((a, b) => (out[b].lastFailAt || 0) - (out[a].lastFailAt || 0));
+    for (const k of keys.slice(200)) delete out[k];
+  }
+  return out;
+}
+
 async function getTable(sql, table) {
   if (!ALLOWED.has(table)) throw new Error('Invalid table');
   const v = await readRaw(sql, table);
@@ -302,6 +338,9 @@ async function sendMail(c, { to, bcc, subject, text, html, attachments = [] }) {
 // ---------------- Super-admin helpers ----------------
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/i;
 
+const LOCK_MSG_BLOCKED = 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.';
+const LOCK_MSG_3 = `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`;
+
 // Best-effort security alert to every active super administrator when a
 // sign-in locks after 3 wrong passwords. Failure to send must never block
 // the lockout itself — the Activity Log entry is the guaranteed record.
@@ -390,7 +429,7 @@ async function systemInfo(sql) {
     },
     tableCounts,
     settingsPresent: !!settings,
-    rateLimit: '3 wrong passwords lock sign-in for 15 minutes (per IP + username, in-memory per serverless instance).',
+    rateLimit: '3 wrong passwords lock sign-in for 15 minutes (per IP + username, enforced database-wide across all instances).',
   };
 }
 
@@ -419,19 +458,30 @@ async function handle(req, forcedPath, sqlRef) {
       const { identifier = '', password = '' } = await readBody(req);
       const key = clientKey(req, identifier);
       const ip = clientIp(req);
-      if (isBlocked(key)) {
-        const retryAfter = retryAfterSeconds(key);
+      // Lock check: the database entry is authoritative (shared by every
+      // serverless instance); the in-memory counter is a local fallback.
+      let dbLocks = await readLocks(s);
+      let lockedUntil = 0;
+      const dbEntry = dbLocks ? dbLocks[key] : null;
+      if (dbEntry && Number(dbEntry.lockedUntil) > Date.now()) lockedUntil = Number(dbEntry.lockedUntil);
+      if (!lockedUntil && isBlocked(key)) lockedUntil = Date.now() + retryAfterSeconds(key) * 1000;
+      if (lockedUntil) {
+        const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
         await logActivity(s, { actor: 'anonymous', action: 'login.blocked', target: String(identifier), detail: `locked for ${Math.ceil(retryAfter / 60)} more min`, level: 'warn', ip });
-        return json(429, {
-          ok: false,
-          error: 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.',
-          retryAfter,
-        });
+        return json(429, { ok: false, error: LOCK_MSG_BLOCKED, retryAfter });
       }
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
       if (!u || u.status !== 'active' || !verifyPassword(password, u.passwordHash)) {
-        const fails = recordFailure(key);
+        let fails = 0;
+        if (dbLocks) {
+          const prev = dbLocks[key];
+          const within = prev && prev.lastFailAt && (Date.now() - Number(prev.lastFailAt)) < LOCK_WINDOW_MS;
+          fails = within ? Number(prev.fails || 0) + 1 : 1;
+          const entry = { fails, lastFailAt: Date.now(), lockedUntil: fails >= LOCK_LIMIT ? Date.now() + LOCK_WINDOW_MS : 0 };
+          await writeLocks(s, pruneLocks(dbLocks, key, entry));
+        }
+        fails = Math.max(fails, recordFailure(key)); // keep the local counter in step too
         await logActivity(s, {
           actor: u ? u.username : 'unknown',
           action: 'login.failed',
@@ -450,15 +500,12 @@ async function handle(req, forcedPath, sqlRef) {
             ip,
           });
           notifyLockout(users, String(identifier), ip).catch(() => {});
-          return json(429, {
-            ok: false,
-            error: `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`,
-            retryAfter: LOCK_WINDOW_MS / 1000,
-          });
+          return json(429, { ok: false, error: LOCK_MSG_3, retryAfter: LOCK_WINDOW_MS / 1000 });
         }
-        return json(401, { ok: false, error: 'Invalid username or password.', attemptsLeft: LOCK_LIMIT - fails });
+        return json(401, { ok: false, error: 'Invalid username or password.', attemptsLeft: Math.max(0, LOCK_LIMIT - fails) });
       }
       clearFailures(key);
+      if (dbLocks) await writeLocks(s, pruneLocks(dbLocks, key, null)); // success clears the strikes
       u.lastLoginAt = nowISO();
       await saveUsers(s, users);
       await logActivity(s, { actor: u.username, action: 'login.success', target: u.username, ip });
