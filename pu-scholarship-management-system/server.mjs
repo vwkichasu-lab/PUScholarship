@@ -73,6 +73,11 @@ function clientKey(req, identifier) {
   return `${ip}|${(identifier || '').toLowerCase()}`;
 }
 
+const fmtMMSS = (sec) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.max(0, sec) % 60).padStart(2, '0')}`;
+// Keys that have been locked at least once: their next failures direct the
+// user to the system developer instead of retrying silently.
+const lockedBefore = new Set();
+
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { identifier = '', password = '' } = req.body || {};
@@ -80,7 +85,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (isBlocked(key)) {
       return res.status(429).json({
         ok: false,
-        error: 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.',
+        error: `Try again in ${fmtMMSS(retryAfterSeconds(key))}.`,
         retryAfter: retryAfterSeconds(key),
       });
     }
@@ -90,15 +95,17 @@ app.post('/api/auth/login', async (req, res) => {
     if (!match || !verifyPassword(password, a.passwordHash)) {
       const fails = recordFailure(key);
       if (fails >= LOCK_LIMIT) {
+        lockedBefore.add(key);
         return res.status(429).json({
           ok: false,
-          error: `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`,
+          error: `Try again in ${fmtMMSS(LOCK_WINDOW_MS / 1000)}.`,
           retryAfter: LOCK_WINDOW_MS / 1000,
         });
       }
-      return res.status(401).json({ ok: false, error: 'Invalid username or password.', attemptsLeft: LOCK_LIMIT - fails });
+      return res.status(401).json({ ok: false, error: lockedBefore.has(key) ? 'Please contact the system developer.' : 'Invalid username or password.' });
     }
     clearFailures(key);
+    lockedBefore.delete(key);
     res.json({ ok: true, token: makeToken(a), user: publicUser(a), mustChangePassword: !!a.mustChangePassword });
   } catch (e) { res.status(500).json({ ok: false, error: e.message || 'Login failed' }); }
 });

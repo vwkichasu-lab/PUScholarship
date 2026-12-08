@@ -101,7 +101,12 @@ function pruneLocks(locks, key, entry) {
   const out = {};
   for (const [k, v] of Object.entries(merged)) {
     if (!v || typeof v !== 'object') continue;
-    const alive = (v.lockedUntil || 0) > now || now - (v.lastFailAt || 0) < LOCK_WINDOW_MS;
+    const alive =
+      (v.lockedUntil || 0) > now ||
+      now - (v.lastFailAt || 0) < LOCK_WINDOW_MS ||
+      // keep a previously-locked entry for 15 min after the lock expires so
+      // the next attempts still say "Please contact the system developer"
+      (v.wasLocked && Number(v.lockedUntil || 0) > 0 && now - Number(v.lockedUntil) < LOCK_WINDOW_MS);
     if (alive) out[k] = v;
   }
   const keys = Object.keys(out);
@@ -338,8 +343,7 @@ async function sendMail(c, { to, bcc, subject, text, html, attachments = [] }) {
 // ---------------- Super-admin helpers ----------------
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/i;
 
-const LOCK_MSG_BLOCKED = 'Too many failed attempts — sign-in is locked for 15 minutes. Wait for the lock to expire, or contact the developer for a password reset or a new password setup.';
-const LOCK_MSG_3 = `Sign-in is locked for 15 minutes after ${LOCK_LIMIT} failed attempts. The developer has been notified. Contact the developer for a password reset or a new password setup.`;
+const fmtMMSS = (sec) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.max(0, sec) % 60).padStart(2, '0')}`;
 
 // Best-effort security alert to every active super administrator when a
 // sign-in locks after 3 wrong passwords. Failure to send must never block
@@ -395,6 +399,8 @@ async function systemInfo(sql) {
   }
   let settings = null;
   try { settings = await getTable(sql, 'settings'); } catch { settings = null; }
+  let unlockCodeSet = false;
+  try { const c = await readRaw(sql, 'unlockCode'); unlockCodeSet = !!(c && c.hash); } catch {}
   return {
     now: nowISO(),
     platform: process.env.VERCEL ? 'vercel' : 'node',
@@ -429,6 +435,7 @@ async function systemInfo(sql) {
     },
     tableCounts,
     settingsPresent: !!settings,
+    unlockCodeSet,
     rateLimit: '3 wrong passwords lock sign-in for 15 minutes (per IP + username, enforced database-wide across all instances).',
   };
 }
@@ -448,7 +455,7 @@ async function handle(req, forcedPath, sqlRef) {
   try {
     if (path === '/health') return json(200, { ok: true, platform: 'vercel' });
 
-    const skipDb = ['/auth/login', '/auth/forgot', '/auth/reset', '/health'].includes(path);
+    const skipDb = ['/auth/login', '/auth/forgot', '/auth/reset', '/auth/unlock', '/auth/unlock-set', '/health'].includes(path);
     if (!skipDb) { sql = getSql(); await ensure(sql); }
     if (sqlRef) sqlRef.value = sql;
 
@@ -468,17 +475,24 @@ async function handle(req, forcedPath, sqlRef) {
       if (lockedUntil) {
         const retryAfter = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
         await logActivity(s, { actor: 'anonymous', action: 'login.blocked', target: String(identifier), detail: `locked for ${Math.ceil(retryAfter / 60)} more min`, level: 'warn', ip });
-        return json(429, { ok: false, error: LOCK_MSG_BLOCKED, retryAfter });
+        return json(429, { ok: false, error: `Try again in ${fmtMMSS(retryAfter)}.`, retryAfter });
       }
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
       if (!u || u.status !== 'active' || !verifyPassword(password, u.passwordHash)) {
         let fails = 0;
+        let wasLockedBefore = false;
         if (dbLocks) {
           const prev = dbLocks[key];
+          wasLockedBefore = !!(prev && prev.wasLocked);
           const within = prev && prev.lastFailAt && (Date.now() - Number(prev.lastFailAt)) < LOCK_WINDOW_MS;
           fails = within ? Number(prev.fails || 0) + 1 : 1;
-          const entry = { fails, lastFailAt: Date.now(), lockedUntil: fails >= LOCK_LIMIT ? Date.now() + LOCK_WINDOW_MS : 0 };
+          const entry = {
+            fails,
+            lastFailAt: Date.now(),
+            lockedUntil: fails >= LOCK_LIMIT ? Date.now() + LOCK_WINDOW_MS : 0,
+            wasLocked: wasLockedBefore || fails >= LOCK_LIMIT,
+          };
           await writeLocks(s, pruneLocks(dbLocks, key, entry));
         }
         fails = Math.max(fails, recordFailure(key)); // keep the local counter in step too
@@ -500,9 +514,10 @@ async function handle(req, forcedPath, sqlRef) {
             ip,
           });
           notifyLockout(users, String(identifier), ip).catch(() => {});
-          return json(429, { ok: false, error: LOCK_MSG_3, retryAfter: LOCK_WINDOW_MS / 1000 });
+          return json(429, { ok: false, error: `Try again in ${fmtMMSS(LOCK_WINDOW_MS / 1000)}.`, retryAfter: LOCK_WINDOW_MS / 1000 });
         }
-        return json(401, { ok: false, error: 'Invalid username or password.', attemptsLeft: Math.max(0, LOCK_LIMIT - fails) });
+        // Someone who was already locked out before gets directed to the developer.
+        return json(401, { ok: false, error: wasLockedBefore ? 'Please contact the system developer.' : 'Invalid username or password.' });
       }
       clearFailures(key);
       if (dbLocks) await writeLocks(s, pruneLocks(dbLocks, key, null)); // success clears the strikes
@@ -615,6 +630,80 @@ async function handle(req, forcedPath, sqlRef) {
       clearFailures(key);
       await logActivity(s, { actor: u.username, action: 'password.reset_completed', target: u.username, ip: clientIp(req) });
       return json(200, { ok: true, message: 'Password reset successful. You can now sign in.' });
+    }
+
+    // ----- Unlock a locked sign-in with the developer's 4-digit code -----
+    // The code is set from the developer console (System Control) and stored
+    // only as a scrypt hash. A successful unlock issues a short-lived ticket
+    // that lets the user create a new password — the fallback for when the
+    // developer is not available to reset it for them.
+    if (path === '/auth/unlock' && req.method === 'POST') {
+      const s = getSql(); await ensure(s); if (sqlRef) sqlRef.value = s;
+      const { identifier = '', code = '' } = await readBody(req);
+      const ip = clientIp(req);
+      const attemptKey = `unlock|${ip}`;
+      const attemptLimit = 5;
+      const attemptWindow = 15 * 60 * 1000;
+      if (isBlocked(attemptKey, attemptLimit, attemptWindow)) {
+        await logActivity(s, { actor: 'anonymous', action: 'login.unlock_failed', target: String(identifier), detail: 'too many code attempts', level: 'warn', ip });
+        return json(429, { ok: false, error: 'Please contact the system developer.', retryAfter: retryAfterSeconds(attemptKey, attemptLimit, attemptWindow) });
+      }
+      const saved = await readRaw(s, 'unlockCode');
+      if (!saved || !saved.hash) return json(400, { ok: false, error: 'Please contact the system developer.' });
+      if (!/^\d{4}$/.test(String(code))) return json(400, { ok: false, error: 'Enter the 4-digit code.' });
+      if (!verifyPassword(String(code), saved.hash)) {
+        recordFailure(attemptKey, attemptWindow);
+        await logActivity(s, { actor: 'anonymous', action: 'login.unlock_failed', target: String(identifier), detail: 'incorrect unlock code', level: 'warn', ip });
+        return json(401, { ok: false, error: 'Incorrect code.' });
+      }
+      clearFailures(attemptKey);
+      // Clear the sign-in lock for this address + identifier.
+      const lockKey = clientKey(req, identifier);
+      const locks = await readLocks(s);
+      if (locks && locks[lockKey]) {
+        const rest = { ...locks };
+        delete rest[lockKey];
+        await writeLocks(s, rest);
+      }
+      clearFailures(lockKey);
+      // One-time, 10-minute ticket for setting the new password.
+      const idKey = String(identifier || '').trim().toLowerCase();
+      let tickets = await readRaw(s, 'unlockTickets');
+      if (!tickets || typeof tickets !== 'object' || Array.isArray(tickets)) tickets = {};
+      const token = newSecret();
+      tickets[idKey] = { token, exp: Date.now() + 10 * 60 * 1000 };
+      await writeRaw(s, 'unlockTickets', tickets);
+      await logActivity(s, { actor: 'anonymous', action: 'login.unlocked', target: String(identifier), level: 'info', ip });
+      return json(200, { ok: true, ticket: token });
+    }
+
+    if (path === '/auth/unlock-set' && req.method === 'POST') {
+      const s = getSql(); await ensure(s); if (sqlRef) sqlRef.value = s;
+      const { identifier = '', ticket = '', newPassword = '' } = await readBody(req);
+      const ip = clientIp(req);
+      const idKey = String(identifier || '').trim().toLowerCase();
+      let tickets = await readRaw(s, 'unlockTickets');
+      if (!tickets || typeof tickets !== 'object' || Array.isArray(tickets)) tickets = {};
+      const t = tickets[idKey];
+      if (!t || t.token !== String(ticket) || Number(t.exp) < Date.now()) {
+        return json(400, { ok: false, error: 'This unlock has expired. Please contact the system developer.' });
+      }
+      if (String(newPassword).length < 6) return json(400, { ok: false, error: 'New password must be at least 6 characters.' });
+      const users = await loadUsers(s);
+      const u = findUser(users, idKey);
+      if (!u) return json(400, { ok: false, error: 'Please contact the system developer.' });
+      u.passwordHash = hashPassword(String(newPassword));
+      u.mustChangePassword = false;
+      u.tokenVersion = (u.tokenVersion || 1) + 1; // end every existing session
+      u.resetCodeHash = null;
+      u.resetCodeExp = null;
+      u.updatedAt = nowISO();
+      await saveUsers(s, users);
+      delete tickets[idKey];
+      await writeRaw(s, 'unlockTickets', tickets);
+      clearFailures(clientKey(req, identifier));
+      await logActivity(s, { actor: u.username, action: 'password.reset_via_unlock', target: u.username, level: 'warn', ip });
+      return json(200, { ok: true, message: 'Password created. You can now sign in.' });
     }
 
     // ----- Everything else requires a valid session -----
@@ -787,6 +876,21 @@ async function handle(req, forcedPath, sqlRef) {
           await writeRaw(sql, 'activity', []);
           await logActivity(sql, { actor: actor.username, action: 'activity.cleared', level: 'warn', ip });
           return json(200, { ok: true });
+        }
+
+        if (action === 'unlock-code') {
+          // The 4-digit code that lets a locked-out user unlock and create a
+          // new password. Stored only as a scrypt hash; never returned.
+          const code = String(body.code || '');
+          if (code === '') {
+            try { await deleteRaw(sql, 'unlockCode'); } catch {}
+            await logActivity(sql, { actor: actor.username, action: 'unlock.code_removed', level: 'warn', ip });
+            return json(200, { ok: true, unlockCodeSet: false });
+          }
+          if (!/^\d{4}$/.test(code)) return json(400, { ok: false, error: 'The unlock code must be exactly 4 digits.' });
+          await writeRaw(sql, 'unlockCode', { hash: hashPassword(code), updatedAt: nowISO() });
+          await logActivity(sql, { actor: actor.username, action: 'unlock.code_set', detail: '4-digit login unlock code updated', level: 'warn', ip });
+          return json(200, { ok: true, unlockCodeSet: true });
         }
 
         return json(400, { ok: false, error: 'Unknown action.' });

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   ShieldCheck, RefreshCw, Server, Database, Users, Activity as ActivityIcon,
   CheckCircle2, XCircle, AlertTriangle, AlertCircle, RotateCcw, Trash2,
-  Cpu, HardDrive, Globe, Plug,
+  Cpu, HardDrive, Globe, Plug, KeyRound,
 } from 'lucide-react';
 import { apiJSON } from '../../lib/http';
 import { useAuth } from '../../lib/auth';
@@ -56,6 +56,8 @@ export default function AdminSystem() {
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmRemoveCode, setConfirmRemoveCode] = useState(false);
+  const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -106,6 +108,36 @@ export default function AdminSystem() {
     } catch (e: any) {
       flash('err', e.message || 'Failed to clear the log.');
       setConfirmClear(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveUnlockCode = async () => {
+    if (!/^\d{4}$/.test(codeInput)) { flash('err', 'The unlock code must be exactly 4 digits.'); return; }
+    setBusy(true);
+    try {
+      await apiJSON('/api/admin/system', { method: 'POST', body: JSON.stringify({ action: 'unlock-code', code: codeInput }) });
+      setCodeInput('');
+      flash('ok', 'Unlock code saved. Locked-out users can now unlock with it and create a new password.');
+      await load();
+    } catch (e: any) {
+      flash('err', e.message || 'Failed to save the unlock code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeUnlockCode = async () => {
+    setBusy(true);
+    try {
+      await apiJSON('/api/admin/system', { method: 'POST', body: JSON.stringify({ action: 'unlock-code', code: '' }) });
+      setConfirmRemoveCode(false);
+      flash('ok', 'Unlock code removed.');
+      await load();
+    } catch (e: any) {
+      flash('err', e.message || 'Failed to remove the unlock code.');
+      setConfirmRemoveCode(false);
     } finally {
       setBusy(false);
     }
@@ -234,6 +266,46 @@ export default function AdminSystem() {
             </div>
           </div>
 
+          {/* Login unlock code */}
+          <div>
+            <h2 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2"><KeyRound size={15} className="text-[#004080]" /> Login unlock code</h2>
+            <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-xl">
+                <h3 className="text-sm font-semibold text-slate-800">4-digit unlock code</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  When someone is locked out after 3 wrong passwords, they can enter this code on the sign-in page to unlock
+                  and create a new password — the fallback for when you are not available to reset it for them.
+                  The code is stored securely and never displayed again.
+                </p>
+                <p className="text-xs mt-2 flex items-center gap-1.5">
+                  {sys.unlockCodeSet ? (
+                    <span className="text-emerald-600 flex items-center gap-1"><CheckCircle2 size={13} /> Code is set</span>
+                  ) : (
+                    <span className="text-amber-600 flex items-center gap-1"><AlertTriangle size={13} /> No code set yet</span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-end gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">4-digit code</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={codeInput}
+                    onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="••••"
+                    className="w-28 px-3 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#004080] focus:border-[#004080] outline-none transition text-center tracking-widest font-semibold"
+                  />
+                </div>
+                <button onClick={saveUnlockCode} disabled={busy || codeInput.length !== 4} className={btnPrimary}><KeyRound size={16} /> Save</button>
+                {sys.unlockCodeSet && (
+                  <button onClick={() => setConfirmRemoveCode(true)} disabled={busy} className={btnGhost}>Remove</button>
+                )}
+              </div>
+            </div>
+          </div>
+
           {/* Maintenance */}
           <div>
             <h2 className="text-sm font-semibold text-slate-700 mb-3 flex items-center gap-2"><RotateCcw size={15} className="text-[#004080]" /> Maintenance</h2>
@@ -281,6 +353,15 @@ export default function AdminSystem() {
         danger
         onConfirm={clearActivity}
         onCancel={() => setConfirmClear(false)}
+      />
+      <ConfirmDialog
+        open={confirmRemoveCode}
+        title="Remove unlock code"
+        message="Locked-out users will no longer be able to unlock and create a new password on their own. You can set a new code at any time. Remove it?"
+        confirmLabel="Remove code"
+        danger
+        onConfirm={removeUnlockCode}
+        onCancel={() => setConfirmRemoveCode(false)}
       />
       {busy && <div className="fixed inset-0 z-[70] bg-slate-900/20" />}
     </div>

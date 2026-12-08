@@ -209,5 +209,6 @@ export interface SystemInfo {
   activity: { total: number; errors: number; warnings: number; cap: number };
   tableCounts: Record<string, number>;
   settingsPresent: boolean;
+  unlockCodeSet: boolean;
   rateLimit: string;
 }

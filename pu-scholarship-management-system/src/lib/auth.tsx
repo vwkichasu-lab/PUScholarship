@@ -5,12 +5,26 @@ import { store } from './store';
 import { apiJSON, setToken, getToken } from './http';
 import type { User } from '../types';
 
-// Auto sign-out policy: after 15 minutes with no mouse, keyboard, touch or
-// scroll activity the session ends. A warning modal appears 1 minute before.
-const IDLE_LIMIT_MS = 15 * 60 * 1000;
-const IDLE_WARN_MS = 14 * 60 * 1000;
+// Auto sign-out policy: after 30 minutes with no activity the session ends —
+// whether the page stayed open or the tab/window was closed and reopened.
+// A warning modal appears 1 minute before the automatic sign-out.
+const IDLE_LIMIT_MS = 30 * 60 * 1000;
+const IDLE_WARN_MS = 29 * 60 * 1000;
 const IDLE_CHECK_MS = 5000;
 const IDLE_EVENTS = ['mousedown', 'keydown', 'wheel', 'touchstart', 'scroll'] as const;
+const LAST_ACTIVE_KEY = 'pusms_last_active';
+
+/** Persist "last seen" so an idle session is detected even after the tab was closed. */
+function touchLastActive() {
+  try {
+    const now = Date.now();
+    const last = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+    if (now - last > 15000) localStorage.setItem(LAST_ACTIVE_KEY, String(now));
+  } catch {}
+}
+function clearLastActive() {
+  try { localStorage.removeItem(LAST_ACTIVE_KEY); } catch {}
+}
 
 type AuthCtx = {
   user: User | null;
@@ -34,6 +48,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [idleWarning, setIdleWarning] = useState(false);
   const lastActiveRef = useRef(Date.now());
   const logoutRef = useRef<() => void>(() => {});
+
+  // A session idle longer than the limit — including one where the tab or
+  // window was closed — must not resume: require a fresh sign-in.
+  useEffect(() => {
+    if (!getToken()) return;
+    let last = 0;
+    try { last = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0); } catch {}
+    if (last && Date.now() - last > IDLE_LIMIT_MS) {
+      setToken('');
+      setUser(null);
+      setMustChangePassword(false);
+      store.setUser(null);
+      setSessionNotice('idle');
+    }
+  }, []);
 
   // Validate the stored session with the server on mount
   useEffect(() => {
@@ -72,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(d.user);
     setMustChangePassword(!!d.mustChangePassword);
     setSessionNotice('');
+    touchLastActive();
     store.setUser(d.user);
     store._loaded = false;
     await store.init();
@@ -83,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setMustChangePassword(false);
     setIdleWarning(false);
+    clearLastActive();
     store.setUser(null);
     if (t) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${t}` } }).catch(() => {});
   };
@@ -97,7 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!user) { setIdleWarning(false); return; }
     lastActiveRef.current = Date.now();
     setIdleWarning(false);
-    const onActivity = () => { lastActiveRef.current = Date.now(); setIdleWarning(false); };
+    touchLastActive();
+    const onActivity = () => { lastActiveRef.current = Date.now(); setIdleWarning(false); touchLastActive(); };
     IDLE_EVENTS.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
     const timer = window.setInterval(() => {
       const idle = Date.now() - lastActiveRef.current;
@@ -108,6 +140,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logoutRef.current();
       } else if (idle >= IDLE_WARN_MS) {
         setIdleWarning(true);
+      } else {
+        touchLastActive();
       }
     }, IDLE_CHECK_MS);
     return () => {
@@ -169,7 +203,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               <div>
                 <h3 className="font-semibold text-slate-800">Session expiring</h3>
                 <p className="text-sm text-slate-600 mt-1">
-                  You have been inactive for 14 minutes. You will be signed out automatically in 1 minute — your unsaved work would be lost.
+                  You have been inactive for 29 minutes. You will be signed out automatically in 1 minute — your unsaved work would be lost.
                 </p>
               </div>
             </div>
