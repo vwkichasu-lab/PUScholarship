@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Users, Award, Clock, CheckCircle2, TrendingUp, ArrowRight, Mail,
   UserCog, Activity as ActivityIcon, ShieldCheck, Settings as SettingsIcon,
-  Database, Plug, Server, FileText,
+  Database, Plug, Server,
 } from 'lucide-react';
 import { store } from '../lib/store';
 import { useAuth, isSuperAdmin } from '../lib/auth';
@@ -100,7 +100,6 @@ export default function Dashboard() {
   const students = store.getStudents();
   const schemes = store.getSchemes();
   const awards = store.getAwards();
-  const messages = store.getMessages();
 
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [acts, setActs] = useState<ActivityEntry[]>([]);
@@ -211,15 +210,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* ---------- scholarship cards ---------- */}
-      {isSA ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Kpi icon={Users} label="Beneficiaries" value={stats.total} hint={`${stats.current} current · ${stats.graduated} graduated`} tone="navy" />
-          <Kpi icon={Award} label="Active Awards" value={stats.activeAwards} hint={`${stats.pending} awaiting renewal`} tone="gold" />
-          <Kpi icon={TrendingUp} label="Amount Awarded" value={`GHS ${stats.awarded.toLocaleString()}`} hint={`GHS ${stats.disbursed.toLocaleString()} disbursed`} tone="green" />
-          <Kpi icon={FileText} label="Letters Generated" value={store.getLetters().length} hint={`${messages.length} message(s) logged`} tone="slate" />
-        </div>
-      ) : (
+      {/* ---------- scholarship cards (administrator only — the developer's
+             console shows system cards above instead) ---------- */}
+      {!isSA && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {cards.map((c) => (
             <Kpi key={c.label} icon={c.icon} label={c.label} value={c.value} tone="navy" onClick={() => navigate(c.to)} />
@@ -227,22 +220,24 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* ---------- secondary stats ---------- */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
-          <p className="text-sm text-slate-500">Past Beneficiaries</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats.past}</p>
+      {/* ---------- secondary stats (administrator only) ---------- */}
+      {!isSA && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
+            <p className="text-sm text-slate-500">Past Beneficiaries</p>
+            <p className="text-2xl font-bold text-slate-900 mt-1">{stats.past}</p>
+          </div>
+          <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
+            <p className="text-sm text-slate-500">Graduated Beneficiaries</p>
+            <p className="text-2xl font-bold text-slate-900 mt-1">{stats.graduated}</p>
+          </div>
+          <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
+            <p className="text-sm text-slate-500">Amount Awarded / Disbursed</p>
+            <p className="text-2xl font-bold text-slate-900 mt-1">GHS {stats.awarded.toLocaleString()}</p>
+            <p className="text-xs text-slate-500 mt-1">Disbursed: GHS {stats.disbursed.toLocaleString()}</p>
+          </div>
         </div>
-        <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
-          <p className="text-sm text-slate-500">Graduated Beneficiaries</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{stats.graduated}</p>
-        </div>
-        <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl p-5 shadow-sm">
-          <p className="text-sm text-slate-500">Amount Awarded / Disbursed</p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">GHS {stats.awarded.toLocaleString()}</p>
-          <p className="text-xs text-slate-500 mt-1">Disbursed: GHS {stats.disbursed.toLocaleString()}</p>
-        </div>
-      </div>
+      )}
 
       {/* ---------- lower panels ---------- */}
       {isSA ? (
