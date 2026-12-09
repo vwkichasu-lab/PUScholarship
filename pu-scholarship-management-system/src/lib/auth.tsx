@@ -152,6 +152,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     setToken(d.token);
     setMustChangePassword(false);
+    // The server refuses /api/db/* until the password change completes, so the
+    // store could not load during the forced-change screen — fetch it now.
+    store._loaded = false;
+    store._cache = null;
+    await store.init();
   };
 
   const forgotPassword = async (username: string) => {

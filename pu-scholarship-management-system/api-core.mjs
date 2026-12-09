@@ -8,6 +8,36 @@ const ALLOWED = new Set([...TABLES, ...SINGLE, 'messages_inbound']);
 // NOTE: 'users' and 'activity' are deliberately NOT in ALLOWED. They hold credentials
 // and the audit trail and are only reachable through the super-admin routes below.
 
+// Settings values that are secrets — never handed to a non-super-admin session.
+const SECRET_SETTINGS = ['smtpPass', 'smsApiKey'];
+// Settings that decide where mail/SMS/files actually go. A lower-privileged
+// writer could otherwise repoint SMTP at a host they control and capture the
+// super administrator's password-reset code, then take over that account.
+const PROTECTED_SETTINGS = ['smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'smtpFrom', 'smsProvider', 'smsGatewayUrl', 'smsApiKey', 'smsSenderId', 'googleDriveFolder'];
+// Ordinary preferences any signed-in staff member may edit.
+const OPEN_SETTINGS = ['currentAcademicYear', 'trashRetention', 'fontFamily', 'fontSize', 'timezone', 'dateFormat', 'emailNotifications', 'smsNotifications'];
+
+function redactSettings(value, role) {
+  if (role === 'super_admin' || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const out = { ...value };
+  for (const k of SECRET_SETTINGS) if (k in out) out[k] = '';
+  return out;
+}
+
+/** Non-super-admins may only write OPEN_SETTINGS; everything else is preserved. */
+async function sanitizeSettingsWrite(sql, value, role) {
+  if (role === 'super_admin') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  let existing = null;
+  try { existing = await getTable(sql, 'settings'); } catch { existing = null; }
+  const out = {};
+  for (const k of OPEN_SETTINGS) if (k in value) out[k] = value[k];
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+    for (const k of PROTECTED_SETTINGS) if (k in existing) out[k] = existing[k];
+  }
+  return out;
+}
+
 const CORS = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': '*',
@@ -117,13 +147,39 @@ function pruneLocks(locks, key, entry) {
   return out;
 }
 
+// ---- durable attempt counters (unlock code, etc.) ----
+// Same reasoning as loginLocks: the in-memory Map in auth.mjs only ever covers
+// one serverless instance, so throttling that must actually hold lives in the
+// database under a key that is NOT in ALLOWED.
+const UNLOCK_ATTEMPTS_KEY = 'unlockAttempts';
+
+async function readAttempts(sql, key) {
+  try {
+    const v = await readRaw(sql, key);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+async function writeAttempts(sql, key, map) {
+  try { await writeRaw(sql, key, map); } catch { /* never break the route on a counter write */ }
+}
+/** Keeps only entries whose window is still open, so the row cannot grow forever. */
+function liveAttempts(map, windowMs) {
+  const now = Date.now();
+  const out = {};
+  for (const [k, v] of Object.entries(map || {})) {
+    if (v && typeof v === 'object' && now - Number(v.windowStart || 0) < windowMs) out[k] = v;
+  }
+  return out;
+}
+
 async function getTable(sql, table) {
   if (!ALLOWED.has(table)) throw new Error('Invalid table');
   const v = await readRaw(sql, table);
   if (v !== null && v !== undefined) return v;
   return SINGLE.includes(table) ? null : [];
 }
-
 async function setTable(sql, table, value) {
   if (!ALLOWED.has(table)) throw new Error('Invalid table');
   await writeRaw(sql, table, value);
@@ -264,6 +320,14 @@ const safeUser = (u) => ({
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const makeToken = (u) => signToken({ sub: u.id, tv: u.tokenVersion, exp: Date.now() + TOKEN_TTL_MS }, u.authSecret);
 
+// Constant-cost work for sign-ins that do not match an active account, so the
+// scrypt timing difference cannot be used to enumerate usernames.
+let dummyPasswordHash = null;
+function dummyHash() {
+  if (!dummyPasswordHash) dummyPasswordHash = hashPassword(newSecret());
+  return dummyPasswordHash;
+}
+
 const publicUser = (u) => ({
   id: u.id,
   name: u.displayName || u.username,
@@ -283,27 +347,55 @@ function clientKey(req, identifier) {
   return `${clientIp(req)}|${String(identifier || '').toLowerCase()}`;
 }
 
+// Routes a session may still use before completing a forced password change.
+// Everything else (data, mail, SMS, uploads, admin console) is refused until
+// the default password has been replaced — the UI alone is not a control.
+const SESSION_OK_WHILE_FORCED = new Set(['/auth/me', '/auth/change-password', '/auth/logout']);
+
+// Rate-limit window for forgot/reset traffic. recordFailure must use the SAME
+// window as the isBlocked check above it, otherwise each new failure truncates
+// the history to the shorter default (15 min) and the effective ceiling rises.
+const RESET_WINDOW_MS = 60 * 60 * 1000; // 5 attempts per hour
+
 async function requireAuth(req, sql) {
   const token = bearer(req);
   if (!token) return null;
   const users = await loadUsers(sql);
   for (const u of users) {
     const payload = verifyToken(token, u.authSecret);
-    if (payload && payload.sub === u.id && payload.tv === u.tokenVersion) return u;
+    if (payload && payload.sub === u.id && payload.tv === u.tokenVersion) {
+      // A disabled account must lose access now, not when its token expires.
+      if (u.status !== 'active') return null;
+      return u;
+    }
   }
   return null;
 }
 
 // ---------------- Config / mail ----------------
-function cfg() {
+/**
+ * Integration credentials come from the environment or the server-side
+ * settings row — never from the request body. The old code merged a
+ * client-supplied `config` over these values, which let any signed-in user
+ * point SMTP/SMS at a host they control and capture the real password or API
+ * key, and turned the endpoints into an SSRF proxy.
+ */
+async function integrations(sql) {
+  let row = null;
+  try { row = await getTable(sql, 'settings'); } catch { row = null; }
+  const s = row && typeof row === 'object' && !Array.isArray(row) ? row : {};
   return {
-    smtpHost: process.env.SMTP_HOST || '',
-    smtpPort: Number(process.env.SMTP_PORT || 587),
-    smtpUser: process.env.SMTP_USER || '',
-    smtpPass: process.env.SMTP_PASS || '',
-    smtpFrom: process.env.SMTP_FROM || process.env.SMTP_USER || '',
-    smsUrl: process.env.SMS_GATEWAY_URL || '',
-    smsKey: process.env.SMS_API_KEY || '',
+    smtpHost: process.env.SMTP_HOST || s.smtpHost || '',
+    smtpPort: Number(process.env.SMTP_PORT || s.smtpPort || 587),
+    smtpUser: process.env.SMTP_USER || s.smtpUser || '',
+    smtpPass: process.env.SMTP_PASS || s.smtpPass || '',
+    smtpFrom: process.env.SMTP_FROM || process.env.SMTP_USER || s.smtpFrom || s.smtpUser || '',
+    smsUrl: process.env.SMS_GATEWAY_URL || s.smsGatewayUrl || '',
+    smsKey: process.env.SMS_API_KEY || s.smsApiKey || '',
+    smsProvider: process.env.SMS_PROVIDER || s.smsProvider || '',
+    smsSenderId: process.env.SMS_SENDER_ID || s.smsSenderId || '',
+    driveUploadUrl: process.env.GOOGLE_DRIVE_UPLOAD_URL || '',
+    driveFolder: process.env.GOOGLE_DRIVE_FOLDER || s.googleDriveFolder || '',
   };
 }
 
@@ -348,10 +440,10 @@ const fmtMMSS = (sec) => `${Math.floor(Math.max(0, sec) / 60)}:${String(Math.max
 // Best-effort security alert to every active super administrator when a
 // sign-in locks after 3 wrong passwords. Failure to send must never block
 // the lockout itself — the Activity Log entry is the guaranteed record.
-async function notifyLockout(users, identifier, ip) {
+async function notifyLockout(sql, users, identifier, ip) {
   const devs = (Array.isArray(users) ? users : []).filter((u) => u && u.role === 'super_admin' && u.status === 'active' && u.email);
   if (!devs.length) return;
-  const c = cfg();
+  const c = await integrations(sql);
   if (!c.smtpHost || !c.smtpUser) return;
   try {
     await sendMail(c, {
@@ -479,7 +571,12 @@ async function handle(req, forcedPath, sqlRef) {
       }
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
-      if (!u || u.status !== 'active' || !verifyPassword(password, u.passwordHash)) {
+      // Spend identical scrypt work whether or not an active account exists,
+      // so response time cannot be used to enumerate usernames.
+      let ok = false;
+      if (u && u.status === 'active') ok = verifyPassword(password, u.passwordHash);
+      else verifyPassword(password, dummyHash());
+      if (!ok) {
         let fails = 0;
         let wasLockedBefore = false;
         if (dbLocks) {
@@ -513,7 +610,7 @@ async function handle(req, forcedPath, sqlRef) {
             level: 'error',
             ip,
           });
-          notifyLockout(users, String(identifier), ip).catch(() => {});
+          notifyLockout(s, users, String(identifier), ip).catch(() => {});
           return json(429, { ok: false, error: `Try again in ${fmtMMSS(LOCK_WINDOW_MS / 1000)}.`, retryAfter: LOCK_WINDOW_MS / 1000 });
         }
         // Someone who was already locked out before gets directed to the developer.
@@ -569,12 +666,14 @@ async function handle(req, forcedPath, sqlRef) {
     if (path === '/auth/forgot' && req.method === 'POST') {
       const s = getSql(); await ensure(s); if (sqlRef) sqlRef.value = s;
       const { identifier = '' } = await readBody(req);
-      const key = clientKey(req, identifier);
-      if (isBlocked(key, 5, 60 * 60 * 1000)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
+      // Namespaced so reset-code traffic can never count towards (or be
+      // blocked by) the 3-strike sign-in lockout for the same address.
+      const key = `forgot|${clientKey(req, identifier)}`;
+      if (isBlocked(key, 5, RESET_WINDOW_MS)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
       if (!u || !u.email) {
-        recordFailure(key);
+        recordFailure(key, RESET_WINDOW_MS);
         await logActivity(s, { actor: u ? u.username : 'unknown', action: 'password.forgot', target: String(identifier), detail: 'no deliverable email', level: 'warn', ip: clientIp(req) });
         return json(200, { ok: true, message: 'If that account exists, a reset code has been sent to its email.' });
       }
@@ -582,18 +681,9 @@ async function handle(req, forcedPath, sqlRef) {
       u.resetCodeHash = hashPassword(code);
       u.resetCodeExp = Date.now() + 15 * 60 * 1000;
       await saveUsers(s, users);
-      let settings = null;
-      try { settings = await getTable(s, 'settings'); } catch { settings = null; }
-      const c = {
-        ...cfg(),
-        smtpHost: process.env.SMTP_HOST || settings?.smtpHost || '',
-        smtpPort: Number(process.env.SMTP_PORT || settings?.smtpPort || 587),
-        smtpUser: process.env.SMTP_USER || settings?.smtpUser || '',
-        smtpPass: process.env.SMTP_PASS || settings?.smtpPass || '',
-        smtpFrom: process.env.SMTP_FROM || process.env.SMTP_USER || settings?.smtpUser || '',
-      };
+      const c = await integrations(s);
       if (!c.smtpHost || !c.smtpUser) {
-        recordFailure(key);
+        recordFailure(key, RESET_WINDOW_MS);
         await logActivity(s, { actor: u.username, action: 'password.forgot', detail: 'SMTP not configured', level: 'warn', ip: clientIp(req) });
         return json(500, { ok: false, error: 'Password reset email is not configured. Ask the administrator to reset your password.' });
       }
@@ -603,19 +693,23 @@ async function handle(req, forcedPath, sqlRef) {
         text: `Your PUSMS password reset code is: ${code}\n\nIt expires in 15 minutes. If you did not request this, ignore this email.`,
       });
       await logActivity(s, { actor: u.username, action: 'password.reset_code_sent', target: u.username, ip: clientIp(req) });
+      // Count successful issuances too: otherwise the 5/hour ceiling never
+      // trips and codes can be re-sent without bound, flooding the victim's
+      // mailbox and invalidating the code the legitimate user just received.
+      recordFailure(key, RESET_WINDOW_MS);
       return json(200, { ok: true, message: 'If that account exists, a reset code has been sent to its email.' });
     }
 
     if (path === '/auth/reset' && req.method === 'POST') {
       const s = getSql(); await ensure(s); if (sqlRef) sqlRef.value = s;
       const { identifier = '', code = '', newPassword = '' } = await readBody(req);
-      const key = clientKey(req, identifier);
-      if (isBlocked(key, 5, 60 * 60 * 1000)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
+      const key = `reset|${clientKey(req, identifier)}`;
+      if (isBlocked(key, 5, RESET_WINDOW_MS)) return json(429, { ok: false, error: 'Too many attempts. Try again later.' });
       const users = await loadUsers(s);
       const u = findUser(users, identifier);
       const ok = u && u.resetCodeHash && u.resetCodeExp && Date.now() <= u.resetCodeExp && verifyPassword(code, u.resetCodeHash);
       if (!ok) {
-        recordFailure(key);
+        recordFailure(key, RESET_WINDOW_MS);
         await logActivity(s, { actor: u ? u.username : 'unknown', action: 'password.reset_rejected', target: String(identifier), detail: 'invalid or expired code', level: 'warn', ip: clientIp(req) });
         return json(400, { ok: false, error: 'Invalid or expired reset code.' });
       }
@@ -641,22 +735,36 @@ async function handle(req, forcedPath, sqlRef) {
       const s = getSql(); await ensure(s); if (sqlRef) sqlRef.value = s;
       const { identifier = '', code = '' } = await readBody(req);
       const ip = clientIp(req);
-      const attemptKey = `unlock|${ip}`;
+      const idKey = String(identifier || '').trim().toLowerCase();
+      // Keyed by address AND account: rotating the address must not buy extra
+      // guesses at a code that is shared across every account.
+      const attemptKey = `${ip}|${idKey}`;
+      const memKey = `unlock|${attemptKey}`;
       const attemptLimit = 5;
       const attemptWindow = 15 * 60 * 1000;
-      if (isBlocked(attemptKey, attemptLimit, attemptWindow)) {
+      const attempts = liveAttempts(await readAttempts(s, UNLOCK_ATTEMPTS_KEY), attemptWindow);
+      const cur = attempts[attemptKey];
+      const fails = Math.max(cur ? Number(cur.fails || 0) : 0, isBlocked(memKey, attemptLimit, attemptWindow) ? attemptLimit : 0);
+      if (fails >= attemptLimit) {
+        const started = (cur && Number(cur.windowStart)) || Date.now();
+        const retryAfter = Math.max(1, Math.ceil((started + attemptWindow - Date.now()) / 1000));
         await logActivity(s, { actor: 'anonymous', action: 'login.unlock_failed', target: String(identifier), detail: 'too many code attempts', level: 'warn', ip });
-        return json(429, { ok: false, error: 'Please contact the system developer.', retryAfter: retryAfterSeconds(attemptKey, attemptLimit, attemptWindow) });
+        return json(429, { ok: false, error: 'Please contact the system developer.', retryAfter });
       }
       const saved = await readRaw(s, 'unlockCode');
       if (!saved || !saved.hash) return json(400, { ok: false, error: 'Please contact the system developer.' });
       if (!/^\d{4}$/.test(String(code))) return json(400, { ok: false, error: 'Enter the 4-digit code.' });
       if (!verifyPassword(String(code), saved.hash)) {
-        recordFailure(attemptKey, attemptWindow);
+        attempts[attemptKey] = { fails: fails + 1, windowStart: cur ? Number(cur.windowStart) : Date.now(), lastFailAt: Date.now() };
+        await writeAttempts(s, UNLOCK_ATTEMPTS_KEY, attempts);
+        recordFailure(memKey, attemptWindow);
         await logActivity(s, { actor: 'anonymous', action: 'login.unlock_failed', target: String(identifier), detail: 'incorrect unlock code', level: 'warn', ip });
         return json(401, { ok: false, error: 'Incorrect code.' });
       }
-      clearFailures(attemptKey);
+      // Correct code: forget the guesses for this pair (and prune old ones).
+      delete attempts[attemptKey];
+      await writeAttempts(s, UNLOCK_ATTEMPTS_KEY, attempts);
+      clearFailures(memKey);
       // Clear the sign-in lock for this address + identifier.
       const lockKey = clientKey(req, identifier);
       const locks = await readLocks(s);
@@ -667,7 +775,6 @@ async function handle(req, forcedPath, sqlRef) {
       }
       clearFailures(lockKey);
       // One-time, 10-minute ticket for setting the new password.
-      const idKey = String(identifier || '').trim().toLowerCase();
       let tickets = await readRaw(s, 'unlockTickets');
       if (!tickets || typeof tickets !== 'object' || Array.isArray(tickets)) tickets = {};
       const token = newSecret();
@@ -710,6 +817,9 @@ async function handle(req, forcedPath, sqlRef) {
     if (!sql) return json(404, { ok: false, error: 'Not found', path });
     const actor = await requireAuth(req, sql);
     if (!actor) return json(401, { ok: false, error: 'Not authenticated. Please sign in again.' });
+    if (actor.mustChangePassword && !SESSION_OK_WHILE_FORCED.has(path)) {
+      return json(403, { ok: false, error: 'You must change your password before continuing.', mustChangePassword: true });
+    }
     const ip = clientIp(req);
 
     // ----- Super-admin console -----
@@ -789,7 +899,11 @@ async function handle(req, forcedPath, sqlRef) {
         if (body.status !== undefined) {
           if (!['active', 'disabled'].includes(String(body.status))) return json(400, { ok: false, error: 'Invalid status.' });
           if (isSelf && body.status === 'disabled') return json(400, { ok: false, error: 'You cannot disable your own account.' });
-          u.status = String(body.status);
+          if (u.status !== String(body.status)) {
+            u.status = String(body.status);
+            // End every outstanding session the moment status changes.
+            u.tokenVersion = (u.tokenVersion || 1) + 1;
+          }
         }
         u.updatedAt = nowISO();
         await saveUsers(sql, users);
@@ -901,8 +1015,8 @@ async function handle(req, forcedPath, sqlRef) {
 
     // Email
     if (path === '/send-email' && req.method === 'POST') {
-      const { to, bcc, subject, text, html, attachments = [], config = {} } = await readBody(req);
-      const c = { ...cfg(), ...config };
+      const { to, bcc, subject, text, html, attachments = [] } = await readBody(req);
+      const c = await integrations(sql);
       if (!c.smtpHost || !c.smtpUser) return json(400, { ok: false, error: 'SMTP not configured. Set SMTP_HOST and SMTP_USER in env/Settings.' });
       const info = await sendMail(c, { to, bcc, subject, text, html, attachments });
       await logActivity(sql, { actor: actor.username, action: 'email.sent', target: Array.isArray(to) ? to.join(',') : String(to || ''), ip });
@@ -911,10 +1025,10 @@ async function handle(req, forcedPath, sqlRef) {
 
     // SMS
     if (path === '/send-sms' && req.method === 'POST') {
-      const { to, message, config = {} } = await readBody(req);
-      const c = { ...cfg(), ...config };
-      const provider = (config.smsProvider || process.env.SMS_PROVIDER || (/arkesel/i.test(c.smsUrl || '') ? 'arkesel' : 'generic')).toLowerCase();
-      const sender = config.smsSenderId || process.env.SMS_SENDER_ID || 'PUSMS';
+      const { to, message } = await readBody(req);
+      const c = await integrations(sql);
+      const provider = (c.smsProvider || (/arkesel/i.test(c.smsUrl || '') ? 'arkesel' : 'generic')).toLowerCase();
+      const sender = c.smsSenderId || 'PUSMS';
       if (!c.smsUrl) return json(400, { ok: false, error: 'SMS gateway not configured. Set SMS Gateway URL/API key in Settings.' });
       if (!c.smsKey) return json(400, { ok: false, error: 'SMS API key not configured. Add it in Settings.' });
       let sendUrl = c.smsUrl;
@@ -961,10 +1075,11 @@ async function handle(req, forcedPath, sqlRef) {
     }
 
     if (path === '/upload-drive' && req.method === 'POST') {
-      const { name, dataBase64, folder, config = {} } = await readBody(req);
-      const uploadUrl = process.env.GOOGLE_DRIVE_UPLOAD_URL || config.googleDriveUploadUrl || '';
+      const { name, dataBase64 } = await readBody(req);
+      const c = await integrations(sql);
+      const uploadUrl = c.driveUploadUrl;
       if (!uploadUrl) return json(400, { ok: false, error: 'Google Drive upload not configured. Set GOOGLE_DRIVE_UPLOAD_URL.' });
-      const r = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, dataBase64, folder: folder || process.env.GOOGLE_DRIVE_FOLDER || config.googleDriveFolder || '' }) });
+      const r = await fetch(uploadUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, dataBase64, folder: c.driveFolder }) });
       const data = await r.text();
       let parsed; try { parsed = JSON.parse(data); } catch { parsed = { raw: data }; }
       await logActivity(sql, { actor: actor.username, action: r.ok ? 'drive.uploaded' : 'drive.failed', target: String(name || ''), level: r.ok ? 'info' : 'error', ip });
@@ -979,7 +1094,7 @@ async function handle(req, forcedPath, sqlRef) {
     if (path === '/db/all' && req.method === 'GET') {
       const data = {};
       for (const t of TABLES) data[t] = await getTable(sql, t);
-      data.settings = await getTable(sql, 'settings');
+      data.settings = redactSettings(await getTable(sql, 'settings'), actor.role);
       return json(200, { ok: true, data }); // account, users and activity are never exposed here
     }
 
@@ -989,10 +1104,14 @@ async function handle(req, forcedPath, sqlRef) {
       const id = dbMatch[2];
       if (table === 'account') return json(403, { ok: false, error: 'Not allowed' });
       if (!ALLOWED.has(table)) return json(404, { ok: false, error: 'Not found' });
-      if (req.method === 'GET') return json(200, { ok: true, data: await getTable(sql, table) });
+      if (req.method === 'GET') {
+        const data = await getTable(sql, table);
+        return json(200, { ok: true, data: table === 'settings' ? redactSettings(data, actor.role) : data });
+      }
       if (req.method === 'PUT') {
         const body = await readBody(req);
-        const items = body?.items ?? body;
+        let items = body?.items ?? body;
+        if (table === 'settings') items = await sanitizeSettingsWrite(sql, items, actor.role);
         const saved = await setTable(sql, table, items);
         if (table !== 'notifications') {
           await logActivity(sql, { actor: actor.username, action: 'data.write', target: table, detail: `${Array.isArray(items) ? items.length : 1} row(s)`, ip });

@@ -100,7 +100,7 @@ export default function Communication() {
   const fetchEmailInbox = async () => {
     setLoadingInbox(true);
     try {
-      const r = await apiFetch(`/api/email-inbox?user=${encodeURIComponent(settings.smtpUser)}&pass=${encodeURIComponent(settings.smtpPass)}`);
+      const r = await apiFetch('/api/email-inbox');
       const d = await r.json();
       if (d.ok) {
         const msgs = d.messages || [];
@@ -266,7 +266,7 @@ export default function Communication() {
     try {
       const extra = msgCc.split(',').map((s:string)=>s.trim()).filter(Boolean);
       const bccs = msgBcc.split(',').map((s:string)=>s.trim()).filter(Boolean);
-      const r = await apiFetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: Array.from(new Set([...toEmails, ...extra])), bcc: bccs, subject: msgSubject || '(no subject)', text: msgBody, attachments: msgAtts, config: { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort, smtpUser: settings.smtpUser, smtpPass: settings.smtpPass, smtpFrom: settings.smtpUser } }) });
+      const r = await apiFetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: Array.from(new Set([...toEmails, ...extra])), bcc: bccs, subject: msgSubject || '(no subject)', text: msgBody, attachments: msgAtts }) });
       const d = await r.json(); if (!r.ok || !d.ok) throw new Error(d.error || 'Email failed');
     } catch (e: any) { ok = false; err = e.message || 'Send failed'; }
     const recipientNames = [...targets.map(s => s.name), ...manual];
@@ -290,7 +290,7 @@ export default function Communication() {
     let ok = true; let err = '';
     try {
       for (const s of targets) {
-        const r = await apiFetch('/api/send-sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: s.phone, message: body, config: { smsProvider: settings.smsProvider, smsUrl: settings.smsGatewayUrl, smsKey: settings.smsApiKey, smsSenderId: settings.smsSenderId } }) });
+        const r = await apiFetch('/api/send-sms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: s.phone, message: body }) });
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || 'SMS failed');
       }

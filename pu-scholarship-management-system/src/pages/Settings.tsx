@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { store, retentionMs } from '../lib/store';
-import { useAuth } from '../lib/auth';
+import { useAuth, isSuperAdmin } from '../lib/auth';
 import type { AppSettings, TrashItem } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { Trash2, RotateCcw, Save } from 'lucide-react';
 
 export default function SettingsPage() {
   const { user } = useAuth();
+  const isSA = isSuperAdmin(user);
   const [settings, setSettings] = useState<AppSettings>(store.getSettings());
   const [trash, setTrash] = useState<TrashItem[]>(store.purgeExpiredTrash());
   const [confirmPurge, setConfirmPurge] = useState<TrashItem | null>(null);
@@ -54,7 +55,8 @@ export default function SettingsPage() {
             ))}
           </div>
           <div className="border-t border-slate-200 pt-4">
-            <h3 className="font-medium text-slate-900 mb-3">Integrations (configure for real delivery)</h3>
+            <h3 className="font-medium text-slate-900 mb-3">{isSA ? 'Integrations (configure for real delivery)' : 'Integrations'}</h3>
+            {isSA ? (<>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
               <label><span className="block text-slate-600 mb-1">SMTP Host / Gmail API</span><input value={settings.smtpHost} onChange={e=>set('smtpHost',e.target.value)} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg" placeholder="smtp.gmail.com" /></label>
               <label><span className="block text-slate-600 mb-1">SMTP Port</span><input value={settings.smtpPort} onChange={e=>set('smtpPort',e.target.value)} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg" /></label>
@@ -67,6 +69,10 @@ export default function SettingsPage() {
               <label><span className="block text-slate-600 mb-1">Google Drive Folder/ID</span><input value={settings.googleDriveFolder} onChange={e=>set('googleDriveFolder',e.target.value)} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg" /></label>
             </div>
             <p className="text-xs text-slate-400 mt-2">Settings are stored locally for UI configuration. For real delivery: Gmail needs SMTP/App Password, SMS needs a gateway, Drive needs an upload integration. WhatsApp opens your installed WhatsApp app with a prefilled scholarship message (no API needed).</p>
+            </>
+          ) : (
+            <p className="text-sm text-slate-500">Email and SMS delivery settings are managed by the system developer.</p>
+          )}
           </div>
           <div className="flex items-center gap-3"><button onClick={saveSettings} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-lg text-sm font-medium hover:bg-[#003366]"><Save size={16}/> Save Settings</button>{saved && <span className="text-sm text-emerald-600">Saved</span>}</div>
           <p className="text-xs text-slate-400">Current academic year is used for automatic level progression. Trash retention applies to newly deleted items (min 24 hours, max 5 years).</p>

@@ -205,20 +205,31 @@ const inboundFile = path.join(__dirname, '.pusms-inbound.json');
 const readInbound = () => { try { return JSON.parse(fs.readFileSync(inboundFile, 'utf8')); } catch { return []; } };
 const writeInbound = (items) => fs.writeFileSync(inboundFile, JSON.stringify(items.slice(0, 500), null, 2));
 
-const cfg = () => ({
-  smtpHost: process.env.SMTP_HOST || '',
-  smtpPort: Number(process.env.SMTP_PORT || 587),
-  smtpUser: process.env.SMTP_USER || '',
-  smtpPass: process.env.SMTP_PASS || '',
-  smtpFrom: process.env.SMTP_FROM || process.env.SMTP_USER || '',
-  smsUrl: process.env.SMS_GATEWAY_URL || '',
-  smsKey: process.env.SMS_API_KEY || '',
-});
+// Credentials come from .env or the server-side settings row — never from the
+// request body. A client-supplied `config` used to be merged over these, which
+// let any caller point SMTP/SMS at a host they control and capture the secrets.
+const integrations = async () => {
+  let s = {};
+  try { s = (await listTable('settings')) || {}; } catch { s = {}; }
+  return {
+    smtpHost: process.env.SMTP_HOST || s.smtpHost || '',
+    smtpPort: Number(process.env.SMTP_PORT || s.smtpPort || 587),
+    smtpUser: process.env.SMTP_USER || s.smtpUser || '',
+    smtpPass: process.env.SMTP_PASS || s.smtpPass || '',
+    smtpFrom: process.env.SMTP_FROM || process.env.SMTP_USER || s.smtpFrom || s.smtpUser || '',
+    smsUrl: process.env.SMS_GATEWAY_URL || s.smsGatewayUrl || '',
+    smsKey: process.env.SMS_API_KEY || s.smsApiKey || '',
+    smsProvider: process.env.SMS_PROVIDER || s.smsProvider || '',
+    smsSenderId: process.env.SMS_SENDER_ID || s.smsSenderId || '',
+    driveUploadUrl: process.env.GOOGLE_DRIVE_UPLOAD_URL || '',
+    driveFolder: process.env.GOOGLE_DRIVE_FOLDER || s.googleDriveFolder || '',
+  };
+};
 
 app.post('/api/send-email', async (req, res) => {
   try {
-    const { to, bcc, subject, text, html, attachments = [], config = {} } = req.body || {};
-    const c = { ...cfg(), ...config };
+    const { to, bcc, subject, text, html, attachments = [] } = req.body || {};
+    const c = await integrations();
     if (!c.smtpHost || !c.smtpUser) return res.status(400).json({ ok: false, error: 'SMTP not configured. Set SMTP_HOST and SMTP_USER in .env or Settings.' });
     const transporter = nodemailer.createTransport({ host: c.smtpHost, port: Number(c.smtpPort || 587), secure: Number(c.smtpPort) === 465, auth: c.smtpPass ? { user: c.smtpUser, pass: c.smtpPass } : undefined });
     const atts = (Array.isArray(attachments) ? attachments : []).map((a) => ({ filename: a.filename || 'attachment', content: a.contentBase64 || a.content || '', encoding: a.contentBase64 ? 'base64' : undefined, contentType: a.contentType }));
@@ -238,10 +249,10 @@ const normalizeSmsPhone = (v = '') => {
 
 app.post('/api/send-sms', async (req, res) => {
   try {
-    const { to, message, config = {} } = req.body || {};
-    const c = { ...cfg(), ...config };
-    const provider = (config.smsProvider || process.env.SMS_PROVIDER || (/arkesel/i.test(c.smsUrl || '') ? 'arkesel' : 'generic')).toLower();
-    const sender = config.smsSenderId || process.env.SMS_SENDER_ID || 'PUSMS';
+    const { to, message } = req.body || {};
+    const c = await integrations();
+    const provider = (c.smsProvider || (/arkesel/i.test(c.smsUrl || '') ? 'arkesel' : 'generic')).toLowerCase();
+    const sender = c.smsSenderId || 'PUSMS';
     if (!c.smsUrl) return res.status(400).json({ ok: false, error: 'SMS gateway not configured. Set SMS Gateway URL/API key in Settings.' });
     if (!c.smsKey) return res.status(400).json({ ok: false, error: 'SMS API key not configured. Add it in Settings.' });
 
@@ -274,10 +285,11 @@ app.post('/api/send-sms', async (req, res) => {
 
 app.post('/api/upload-drive', async (req, res) => {
   try {
-    const { name, dataBase64, folder, config = {} } = req.body || {};
-    const url = process.env.GOOGLE_DRIVE_UPLOAD_URL || config.googleDriveUploadUrl || '';
+    const { name, dataBase64 } = req.body || {};
+    const c = await integrations();
+    const url = c.driveUploadUrl;
     if (!url) return res.status(400).json({ ok: false, error: 'Google Drive upload not configured. Set GOOGLE_DRIVE_UPLOAD_URL in .env or provide a Drive integration endpoint.' });
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, dataBase64, folder: folder || process.env.GOOGLE_DRIVE_FOLDER || config.googleDriveFolder || '' }) });
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, dataBase64, folder: c.driveFolder }) });
     const data = await r.text();
     if (!r.ok) return res.status(502).json({ ok: false, error: data || 'Drive upload failed' });
     let parsed; try { parsed = JSON.parse(data); } catch { parsed = { raw: data }; }
@@ -289,8 +301,11 @@ app.get('/api/email-inbox', async (req, res) => {
   try {
     const host = process.env.IMAP_HOST || 'imap.gmail.com';
     const port = Number(process.env.IMAP_PORT || 993);
-    const user = process.env.SMTP_USER || req.query.user || '';
-    const pass = process.env.SMTP_PASS || req.query.pass || '';
+    // Credentials come from env or the server-side settings row — never from
+    // the query string (URLs end up in logs and browser history).
+    const c = await integrations();
+    const user = process.env.IMAP_USER || c.smtpUser || '';
+    const pass = process.env.IMAP_PASS || c.smtpPass || '';
     if (!user || !pass) return res.status(400).json({ ok: false, error: 'IMAP not configured. Set SMTP_USER/SMTP_PASS (Gmail App Password) in .env or Settings.' });
     const { ImapFlow } = await import('imapflow');
     const { simpleParser } = await import('mailparser');

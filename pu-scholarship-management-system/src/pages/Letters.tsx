@@ -119,7 +119,7 @@ export default function Letters() {
     const settings = store.getSettings();
     const message = `Dear ${student.firstName || 'Student'}, your scholarship award letter (${reference}) is ready. Please contact the Scholarship Office for the official copy.`;
     try {
-      const payload = { to: [student.email], subject: `Scholarship Award Letter - ${student.name}`, text: `${message}\n\nReference: ${reference}\nDate: ${letterDate}`, config: { smtpHost: settings.smtpHost, smtpPort: settings.smtpPort, smtpUser: settings.smtpUser, smtpPass: settings.smtpPass, smtpFrom: settings.smtpUser } };
+      const payload = { to: [student.email], subject: `Scholarship Award Letter - ${student.name}`, text: `${message}\n\nReference: ${reference}\nDate: ${letterDate}` };
       const r = await apiFetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || 'Failed');
