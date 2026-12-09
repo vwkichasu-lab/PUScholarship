@@ -1,6 +1,7 @@
 import { neon } from '@neondatabase/serverless';
 import nodemailer from 'nodemailer';
 import { hashPassword, verifyPassword, signToken, verifyToken, newSecret, randomCode, isBlocked, recordFailure, clearFailures, retryAfterSeconds, LOCK_LIMIT, LOCK_WINDOW_MS } from './auth.mjs';
+import { SEED_SCHEMES } from './seed-schemes.mjs';
 
 const TABLES = ['students', 'schemes', 'awards', 'academics', 'messages', 'letters', 'trash', 'notifications'];
 const SINGLE = ['settings', 'account'];
@@ -178,6 +179,11 @@ async function getTable(sql, table) {
   if (!ALLOWED.has(table)) throw new Error('Invalid table');
   const v = await readRaw(sql, table);
   if (v !== null && v !== undefined) return v;
+  // No row yet: serve the built-in scheme catalog so a fresh database (and the
+  // original production one, which never had a `schemes` row) shows the real PU
+  // schemes. Once any scheme list is saved the stored value always wins, so
+  // deleting schemes stays possible.
+  if (table === 'schemes') return SEED_SCHEMES;
   return SINGLE.includes(table) ? null : [];
 }
 async function setTable(sql, table, value) {
@@ -1111,12 +1117,23 @@ async function handle(req, forcedPath, sqlRef) {
       if (req.method === 'PUT') {
         const body = await readBody(req);
         let items = body?.items ?? body;
-        if (table === 'settings') items = await sanitizeSettingsWrite(sql, items, actor.role);
+        // An aborted or partially-read request body parses to `{}` — reject it
+        // instead of overwriting the table with a bogus value.
+        if (table === 'settings') {
+          if (!items || typeof items !== 'object' || Array.isArray(items) || Object.keys(items).length === 0) {
+            return json(400, { ok: false, error: 'Invalid payload' });
+          }
+          items = await sanitizeSettingsWrite(sql, items, actor.role);
+        } else if (!Array.isArray(items)) {
+          return json(400, { ok: false, error: 'Invalid payload' });
+        }
         const saved = await setTable(sql, table, items);
         if (table !== 'notifications') {
           await logActivity(sql, { actor: actor.username, action: 'data.write', target: table, detail: `${Array.isArray(items) ? items.length : 1} row(s)`, ip });
         }
-        return json(200, { ok: true, data: saved });
+        // The write merges stored secrets back in for non-super-admins — never
+        // echo them in the response (mirrors the GET handler).
+        return json(200, { ok: true, data: table === 'settings' ? redactSettings(saved, actor.role) : saved });
       }
       if (req.method === 'POST') {
         const body = await readBody(req);

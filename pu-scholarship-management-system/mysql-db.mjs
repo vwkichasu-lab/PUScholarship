@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
+import { SEED_SCHEMES } from './seed-schemes.mjs';
 
 dotenv.config();
 
@@ -53,7 +54,13 @@ export async function listTable(table) {
   if (!ALLOWED.has(table)) throw new Error('Invalid table');
   const p = await db();
   const [rows] = await p.query('SELECT `value` FROM pusms_store WHERE `key` = ?', [table]);
-  if (!rows.length) return SINGLE.includes(table) ? null : [];
+  if (!rows.length) {
+    // Fresh database with no saved scheme list yet: serve the built-in catalog.
+    // Once a list is saved (even an empty one after deleting all schemes) the
+    // stored value always wins.
+    if (table === 'schemes') return SEED_SCHEMES;
+    return SINGLE.includes(table) ? null : [];
+  }
   const v = typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
   return v ?? (SINGLE.includes(table) ? null : []);
 }

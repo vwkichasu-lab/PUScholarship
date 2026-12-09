@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { SEED_SCHEMES } from './seed-schemes.mjs';
 
 dotenv.config();
 
@@ -32,6 +33,7 @@ function getSqlite() {
     CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS account (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
   `);
   return sqlite;
 }
@@ -47,6 +49,16 @@ const tables = ['students', 'schemes', 'awards', 'academics', 'messages', 'lette
 const allowed = new Set([...tables, 'settings', 'account']);
 
 // ---------------- SQLite implementations ----------------
+// The sqlite driver stores list tables as one row per item, so an empty table
+// cannot distinguish "never saved" from "user deleted everything". meta.schemes
+// records that a scheme list was explicitly written at least once.
+function schemesTouched(db) {
+  return !!db.prepare(`SELECT data FROM meta WHERE key = 'schemes'`).get();
+}
+function markSchemesTouched(db) {
+  db.prepare(`INSERT OR REPLACE INTO meta (key, data, updated_at) VALUES ('schemes', '1', ?)`).run(new Date().toISOString());
+}
+
 function sqList(table) {
   if (!allowed.has(table)) throw new Error('Invalid table');
   const db = getSqlite();
@@ -54,7 +66,9 @@ function sqList(table) {
     const row = db.prepare(`SELECT data FROM ${table} WHERE key = ?`).get('main');
     return row ? JSON.parse(row.data) : null;
   }
-  return db.prepare(`SELECT data FROM ${table} ORDER BY rowid DESC`).all().map((r) => JSON.parse(r.data));
+  const rows = db.prepare(`SELECT data FROM ${table} ORDER BY rowid DESC`).all();
+  if (table === 'schemes' && rows.length === 0 && !schemesTouched(db)) return SEED_SCHEMES;
+  return rows.map((r) => JSON.parse(r.data));
 }
 
 function sqReplace(table, items) {
@@ -70,6 +84,7 @@ function sqReplace(table, items) {
       const stmt = db.prepare(`INSERT OR REPLACE INTO ${table} (id, data, updated_at) VALUES (?, ?, ?)`);
       for (const item of (items || [])) stmt.run(String(item.id || Math.random().toString(36).slice(2)), JSON.stringify(item), now);
     }
+    if (table === 'schemes') markSchemesTouched(db);
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -83,12 +98,15 @@ function sqUpsert(table, item) {
   const db = getSqlite();
   const now = new Date().toISOString();
   db.prepare(`INSERT OR REPLACE INTO ${table} (id, data, updated_at) VALUES (?, ?, ?)`).run(String(item.id), JSON.stringify(item), now);
+  if (table === 'schemes') markSchemesTouched(db);
   return item;
 }
 
 function sqDelete(table, id) {
   if (!tables.includes(table)) throw new Error('Invalid table');
-  getSqlite().prepare(`DELETE FROM ${table} WHERE id = ?`).run(String(id));
+  const db = getSqlite();
+  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(String(id));
+  if (table === 'schemes') markSchemesTouched(db);
   return { ok: true };
 }
 

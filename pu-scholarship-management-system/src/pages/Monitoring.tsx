@@ -19,10 +19,18 @@ export default function Monitoring() {
   const [open, setOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<AcademicRecord | null>(null);
   const [q, setQ] = useState('');
+  const [picker, setPicker] = useState('');
   const [form, setForm] = useState<Omit<AcademicRecord, 'id'>>({ studentId: students[0]?.id || '', academicYear: '2025/2026', semester: 'Semester 1', gpa: 0, cgpa: 0, remarks: '' });
 
   useEffect(() => { const sync = () => { setItems(store.getAcademics()); setStudents(store.getStudents()); }; window.addEventListener('pusms-update', sync); window.addEventListener('focus', sync); return () => { window.removeEventListener('pusms-update', sync); window.removeEventListener('focus', sync); }; }, []);
   const persist = (next: AcademicRecord[]) => { setItems(next); store.setAcademics(next); };
+  // Picking a student (from the header selector or a CGPA card) opens the record
+  // form prefilled for that student, so a newly added student can be completed
+  // straight away.
+  const openForm = (studentId?: string) => {
+    setForm({ studentId: studentId || students[0]?.id || '', academicYear: store.getSettings().currentAcademicYear, semester: 'Semester 1', gpa: 0, cgpa: 0, remarks: '' });
+    setOpen(true);
+  };
 
   const selectedStudentRecords = useMemo(() => items.filter((i) => i.studentId === form.studentId).sort((a,b)=> (a.academicYear+a.semester).localeCompare(b.academicYear+b.semester)), [items, form.studentId]);
   const computedCgpa = useMemo(() => {
@@ -44,13 +52,21 @@ export default function Monitoring() {
     const recs = items.filter(i=>i.studentId===s.id).sort((a,b)=> (a.academicYear+a.semester).localeCompare(b.academicYear+b.semester));
     const cgpa = recs.length ? recs.reduce((sum,r)=>sum+Number(r.gpa||0),0)/recs.length : null;
     return { student: s, recs, cgpa };
-  }).filter(x => x.recs.length > 0);
+  });
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4">
-        <div><p className="text-sm font-medium text-[#004080]">Monitoring</p><h1 className="text-3xl font-bold text-slate-900 mt-1">Academic Monitoring</h1><p className="text-slate-500 mt-1">Track semester GPA, auto-calculate CGPA, and monitor PU classification.</p></div>
-        <button onClick={() => { setForm({ studentId: students[0]?.id || '', academicYear: store.getSettings().currentAcademicYear, semester: 'Semester 1', gpa: 0, cgpa: 0, remarks: '' }); setOpen(true); }} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366]"><Plus size={16} /> Add Result</button>
+        <div><p className="text-sm font-medium text-[#004080]">Monitoring</p><h1 className="text-3xl font-bold text-slate-900 mt-1">Academic Monitoring</h1><p className="text-slate-500 mt-1">Select a student to complete their record, track semester GPA, auto-calculate CGPA, and monitor PU classification.</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+          {students.length > 0 && (
+            <select value={picker} onChange={(e) => { const v = e.target.value; if (!v) return; setPicker(''); openForm(v); }} className="px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-[#004080]/20 focus:border-[#004080]">
+              <option value="">Select a student…</option>
+              {students.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.studentId})</option>)}
+            </select>
+          )}
+          <button onClick={() => openForm()} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366]"><Plus size={16} /> Add Result</button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -83,11 +99,11 @@ export default function Monitoring() {
           <div className="flex items-center gap-2 font-semibold text-slate-900 mb-4"><Calculator size={18} className="text-[#004080]" /> CGPA Summary (PU Grading)</div>
           <div className="space-y-3">
             {byStudent.map(({ student, recs, cgpa }) => (
-              <div key={student.id} className="border border-slate-200 rounded-xl p-3 bg-slate-50/50">
-                <div className="flex justify-between gap-3"><div><p className="font-medium text-slate-900">{student.name}</p><p className="text-xs text-slate-500">{recs.length} semester(s) recorded</p></div><div className="text-right"><p className="font-bold text-[#004080]">{cgpa?.toFixed(2)}</p><p className="text-xs text-slate-500">{cgpa !== null ? classify(cgpa) : '—'}</p></div></div>
-              </div>
+              <button key={student.id} onClick={() => openForm(student.id)} title="Record a semester result for this student" className="w-full text-left border border-slate-200 rounded-xl p-3 bg-slate-50/50 hover:border-[#004080]/40 hover:bg-white transition-colors cursor-pointer">
+                <div className="flex justify-between gap-3"><div><p className="font-medium text-slate-900">{student.name}</p><p className="text-xs text-slate-500">{recs.length ? `${recs.length} semester(s) recorded` : 'No records yet'}</p></div><div className="text-right"><p className="font-bold text-[#004080]">{cgpa !== null ? cgpa.toFixed(2) : '—'}</p><p className="text-xs text-slate-500">{cgpa !== null ? classify(cgpa) : 'Add first result →'}</p></div></div>
+              </button>
             ))}
-            {byStudent.length === 0 && <p className="text-sm text-slate-400">Add semester results to see CGPA summaries.</p>}
+            {byStudent.length === 0 && <p className="text-sm text-slate-400">No students yet. Add students in Students &amp; Beneficiaries first.</p>}
           </div>
           <div className="mt-4 text-xs text-slate-500 border-t border-slate-200 pt-3 space-y-1">
             <p><span className="font-medium text-slate-700">PU Classification:</span> 3.60–4.00 First Class, 3.00–3.59 Second Upper, 2.50–2.99 Second Lower, 2.00–2.49 Third Class, 1.00–1.99 Pass, below 1.00 Fail.</p>

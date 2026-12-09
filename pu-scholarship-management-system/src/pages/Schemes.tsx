@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Edit2, Trash2, X, Users, GraduationCap, Search } from 'lucide-react';
 import { store, computeLevel } from '../lib/store';
-import type { ScholarshipScheme } from '../types';
+import type { ScholarshipScheme, Award } from '../types';
 import ConfirmDialog from '../components/ConfirmDialog';
 
 const empty = (): Omit<ScholarshipScheme, 'id'> => ({ name: '', code: '', category: 'Bursary', sponsor: '', coverage: '', defaultCoveragePercentage: 100, coversTuition: true, coversAccommodation: false, coversStipend: false, renewable: true, description: '', status: 'Active' });
@@ -23,14 +23,25 @@ export default function Schemes() {
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
 
   const selected = items.find((i) => i.id === selectedId) || null;
+  // Keep a scheme selected whenever schemes exist (covers async load and deletion).
+  useEffect(() => {
+    if (items.length && (!selectedId || !items.some((i) => i.id === selectedId))) setSelectedId(items[0].id);
+  }, [items, selectedId]);
+  // Award held by each student under the currently selected scheme.
+  const awardByStudent = useMemo(() => {
+    const map = new Map<string, Award>();
+    if (selectedId) awards.filter((a) => a.schemeId === selectedId).forEach((a) => { if (!map.has(a.studentId)) map.set(a.studentId, a); });
+    return map;
+  }, [selectedId, awards]);
+  // Every student is listed (searchable), awarded beneficiaries first — a newly
+  // added student must be visible here even before any award exists.
   const schemeStudents = useMemo(() => {
-    if (!selectedId) return [];
-    const ids = new Set(awards.filter((a) => a.schemeId === selectedId).map((a) => a.studentId));
-    const base = students.filter((s) => ids.has(s.id));
     const q = studentQuery.toLowerCase().trim();
-    if (!q) return base;
-    return base.filter((s) => `${s.name} ${s.studentId} ${s.programme} ${s.level} ${s.status} ${s.phone} ${s.email}`.toLowerCase().includes(q));
-  }, [selectedId, awards, students, studentQuery]);
+    const base = q
+      ? students.filter((s) => `${s.name} ${s.studentId} ${s.programme} ${s.level} ${s.status} ${s.phone} ${s.email}`.toLowerCase().includes(q))
+      : students;
+    return [...base].sort((a, b) => Number(awardByStudent.has(b.id)) - Number(awardByStudent.has(a.id)));
+  }, [students, studentQuery, awardByStudent]);
 
   const save = (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,7 +65,7 @@ export default function Schemes() {
         <div>
           <p className="text-sm font-medium text-[#004080]">Configuration</p>
           <h1 className="text-3xl font-bold text-slate-900 mt-1">Scholarship Schemes</h1>
-          <p className="text-slate-500 mt-1">Select a scheme card to view beneficiaries under that scheme.</p>
+          <p className="text-slate-500 mt-1">Select a scheme card to view students under that scheme and their award status.</p>
         </div>
         <button onClick={() => { setEditing(null); setForm(empty()); setOpen(true); }} className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366]"><Plus size={16} /> Add Scheme</button>
       </div>
@@ -83,8 +94,8 @@ export default function Schemes() {
       <div className="bg-white/75 backdrop-blur-md border border-white/70 rounded-2xl shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
-            <h2 className="font-semibold text-slate-900">{selected ? `Beneficiaries under ${selected.name}` : 'Select a scheme'}</h2>
-            <p className="text-sm text-slate-500">{selected ? `${schemeStudents.length} student(s) found for this scheme.` : 'Click a scheme card above to view its students.'}</p>
+            <h2 className="font-semibold text-slate-900">{selected ? `Students under ${selected.name}` : 'Select a scheme'}</h2>
+            <p className="text-sm text-slate-500">{selected ? `${schemeStudents.length} student(s) listed — awarded beneficiaries shown first.` : 'Click a scheme card above to view its students.'}</p>
           </div>
           <div className="flex flex-col sm:flex-row gap-2">
             {selected && (
@@ -102,28 +113,32 @@ export default function Schemes() {
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] text-sm border-collapse">
+          <table className="w-full min-w-[940px] text-sm border-collapse">
             <thead><tr className="bg-slate-50/90 text-slate-500 border-b border-slate-200">
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Student</th>
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Programme</th>
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Level</th>
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Status</th>
+              <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Award</th>
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Phone</th>
               <th className="text-left px-5 py-3 text-xs uppercase tracking-wider font-semibold">Email</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {schemeStudents.map((s) => (
+              {selected && schemeStudents.map((s) => { const a = awardByStudent.get(s.id); return (
                 <tr key={s.id} className="hover:bg-[#004080]/[0.03]">
                   <td className="px-5 py-3"><div className="font-medium text-slate-900">{s.name}</div><div className="text-xs text-slate-500">{s.studentId}</div></td>
                   <td className="px-5 py-3 text-slate-600">{s.programme}</td>
                   <td className="px-5 py-3 text-slate-600">Level {computeLevel(s, settings.currentAcademicYear)}</td>
                   <td className="px-5 py-3"><span className="text-[11px] px-2 py-1 rounded-full bg-slate-100 text-slate-700">{s.status}</span></td>
+                  <td className="px-5 py-3">{a
+                    ? <div><span className="inline-flex items-center text-[11px] px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200">{a.coveragePercentage}% covered</span>{a.awardReference && <div className="text-xs text-slate-400 mt-0.5">{a.awardReference}</div>}</div>
+                    : <span className="inline-flex items-center text-[11px] px-2 py-1 rounded-full bg-slate-100 text-slate-500">Not awarded yet</span>}</td>
                   <td className="px-5 py-3 text-slate-600">{s.phone || '—'}</td>
                   <td className="px-5 py-3 text-slate-600">{s.email || '—'}</td>
                 </tr>
-              ))}
-              {selected && schemeStudents.length === 0 && <tr><td colSpan={6} className="px-5 py-10 text-center text-slate-400">No students found for this scheme/filter.</td></tr>}
-              {!selected && <tr><td colSpan={6} className="px-5 py-10 text-center text-slate-400">Select a scheme card to see beneficiaries.</td></tr>}
+              ); })}
+              {selected && schemeStudents.length === 0 && <tr><td colSpan={7} className="px-5 py-10 text-center text-slate-400">{students.length === 0 ? 'No students yet. Add students in Students & Beneficiaries first.' : 'No students found for this filter.'}</td></tr>}
+              {!selected && <tr><td colSpan={7} className="px-5 py-10 text-center text-slate-400">Select a scheme card to see students.</td></tr>}
             </tbody>
           </table>
         </div>

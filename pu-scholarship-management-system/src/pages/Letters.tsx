@@ -11,6 +11,7 @@ export default function Letters() {
   const [schemes, setSchemes] = useState(store.getSchemes());
   const [awards, setAwards] = useState(store.getAwards());
   const [awardId, setAwardId] = useState(store.getAwards()[0]?.id || '');
+  const [studentId, setStudentId] = useState('');
   const [query, setQuery] = useState('');
   const [openList, setOpenList] = useState(false);
   const [reference, setReference] = useState('');
@@ -31,23 +32,26 @@ export default function Letters() {
     return () => { window.removeEventListener('pusms-update', sync); window.removeEventListener('focus', sync); };
   }, []);
 
-  const filteredAwards = useMemo(() => {
+  // The picker lists EVERY student (searchable), not just awarded ones — a newly
+  // added student must be selectable here. Their award, if any, is attached.
+  const filteredStudents = useMemo(() => {
     const q = query.toLowerCase().trim();
-    const base = [...awards].sort((a,b) => (students.find(s=>s.id===a.studentId)?.name||'').localeCompare(students.find(s=>s.id===b.studentId)?.name||''));
+    const base = [...students].sort((a, b) => a.name.localeCompare(b.name));
     if (!q) return base;
-    return base.filter((a) => {
-      const st = students.find(s => s.id === a.studentId);
-      const sc = schemes.find(s => s.id === a.schemeId);
-      return `${st?.name} ${st?.firstName} ${st?.lastName} ${st?.studentId} ${st?.programme} ${sc?.name} ${a.awardReference}`.toLowerCase().includes(q);
+    return base.filter((s) => {
+      const aw = awards.find((a) => a.studentId === s.id);
+      const sc = schemes.find((x) => x.id === aw?.schemeId);
+      return `${s.name} ${s.firstName} ${s.lastName} ${s.studentId} ${s.programme} ${sc?.name || ''} ${aw?.awardReference || ''}`.toLowerCase().includes(q);
     });
-  }, [awards, students, schemes, query]);
+  }, [students, awards, schemes, query]);
 
   const award = useMemo(() => awards.find((a) => a.id === awardId), [awards, awardId]);
-  const student = useMemo(() => students.find((s) => s.id === award?.studentId), [students, award]);
+  const student = useMemo(() => students.find((s) => s.id === (studentId || award?.studentId)), [students, studentId, award]);
   const scheme = useMemo(() => schemes.find((s) => s.id === award?.schemeId), [schemes, award]);
+  const canGenerate = !!(student && award && scheme);
 
   useEffect(() => {
-    if (!award || !scheme) return;
+    if (!award || !scheme) { setReference(''); setBody(''); return; }
     setReference(award.awardReference || `PU/BA/${String(award.id).replace(/\D/g, '').slice(-3).padStart(3, '0')}/${new Date().toLocaleDateString('en-GB', { month: '2-digit', year: '2-digit' })}`);
     setCoveragePct(award.coveragePercentage || scheme.defaultCoveragePercentage || 100);
     setBody(defaultLetterBody({ ...award, coveragePercentage: award.coveragePercentage || scheme.defaultCoveragePercentage || 100 }, scheme, award.academicYear));
@@ -79,6 +83,7 @@ export default function Letters() {
   };
 
   const downloadWord = async () => {
+    if (!canGenerate) return;
     await withLetterheadForExport(async () => {
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>Letter</title></head><body>${document.getElementById('letter-print-area')?.outerHTML || ''}</body></html>`;
       const blob = new Blob([html], { type: 'application/msword' });
@@ -86,6 +91,7 @@ export default function Letters() {
     });
   };
   const downloadPng = async () => {
+    if (!canGenerate) return;
     const node = document.getElementById('letter-print-area');
     if (!node) return;
     await withLetterheadForExport(async () => {
@@ -94,6 +100,7 @@ export default function Letters() {
     });
   };
   const downloadPdf = async () => {
+    if (!canGenerate) return;
     const node = document.getElementById('letter-print-area');
     if (!node) return;
     await withLetterheadForExport(async () => {
@@ -105,6 +112,7 @@ export default function Letters() {
   };
 
   const printLetter = () => {
+    if (!canGenerate) return;
     saveLetter();
     const node = document.getElementById('letter-print-area');
     const hadPlain = node?.classList.contains('print-plain');
@@ -114,7 +122,7 @@ export default function Letters() {
   const onSig = (file?: File) => { if (!file) return; const r = new FileReader(); r.onload = () => setSignature(String(r.result)); r.readAsDataURL(file); };
 
   const sendEmail = async () => {
-    if (!student) return;
+    if (!canGenerate) return;
     setSendMsg(null);
     const settings = store.getSettings();
     const message = `Dear ${student.firstName || 'Student'}, your scholarship award letter (${reference}) is ready. Please contact the Scholarship Office for the official copy.`;
@@ -128,7 +136,7 @@ export default function Letters() {
   };
 
   const openWhatsApp = () => {
-    if (!student) return;
+    if (!canGenerate) return;
     const phone = (student.phone || '').replace(/\D/g, '');
     if (!phone) { setSendMsg('Failed: Student has no phone number.'); return; }
     const intl = phone.startsWith('0') ? `233${phone.slice(1)}` : phone.startsWith('233') ? phone : phone;
@@ -138,13 +146,14 @@ export default function Letters() {
   };
 
   const copyShare = async () => {
+    if (!canGenerate) return;
     const text = `Scholarship letter ${reference} for ${student?.name || ''} (${student?.studentId || ''}) is ready. Date: ${letterDate}.`;
     await navigator.clipboard?.writeText(text);
     setSendMsg('Share message copied. You can paste it into email/SMS/Drive share.');
   };
 
   const uploadDrive = async () => {
-    if (!student) return;
+    if (!canGenerate) return;
     setSendMsg(null);
     try {
       const node = document.getElementById('letter-print-area');
@@ -168,11 +177,11 @@ export default function Letters() {
       <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 print:hidden">
         <div><p className="text-sm font-medium text-[#004080]">Letters</p><h1 className="text-3xl font-bold text-slate-900 mt-1">Scholarship Letter Generator</h1><p className="text-slate-500 mt-1">Select beneficiary, edit letter, upload signature, export, or send directly from PUSMS.</p></div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={saveLetter} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white"><Save size={16}/> Save</button>
-          <button onClick={downloadWord} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white"><Download size={16}/> Word</button>
-          <button onClick={downloadPdf} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white"><FileText size={16}/> PDF</button>
-          <button onClick={downloadPng} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white"><ImageIcon size={16}/> PNG</button>
-          <button onClick={printLetter} className="inline-flex items-center gap-2 px-3 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366]"><Printer size={16}/> Print</button>
+          <button onClick={saveLetter} disabled={!canGenerate} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed"><Save size={16}/> Save</button>
+          <button onClick={downloadWord} disabled={!canGenerate} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed"><Download size={16}/> Word</button>
+          <button onClick={downloadPdf} disabled={!canGenerate} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed"><FileText size={16}/> PDF</button>
+          <button onClick={downloadPng} disabled={!canGenerate} className="inline-flex items-center gap-2 px-3 py-2.5 bg-white/80 border border-slate-200 rounded-xl text-sm font-medium hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed"><ImageIcon size={16}/> PNG</button>
+          <button onClick={printLetter} disabled={!canGenerate} className="inline-flex items-center gap-2 px-3 py-2.5 bg-[#004080] text-white rounded-xl text-sm font-medium hover:bg-[#003366] disabled:opacity-50 disabled:cursor-not-allowed"><Printer size={16}/> Print</button>
         </div>
       </div>
 
@@ -186,20 +195,24 @@ export default function Letters() {
               </div>
             </label>
             {openList && <div className="absolute z-30 mt-1 w-full bg-white border border-slate-200 rounded-xl shadow-xl max-h-72 overflow-y-auto">
-              {filteredAwards.map((a) => { const st = students.find(s => s.id === a.studentId); const sc = schemes.find(s => s.id === a.schemeId); return (
-                <button key={a.id} onClick={() => { setAwardId(a.id); setQuery(''); setOpenList(false); }} className={`w-full text-left px-3 py-2.5 hover:bg-slate-50 border-b border-slate-100 ${awardId === a.id ? 'bg-[#004080]/5' : ''}`}>
-                  <div className="text-sm font-medium text-slate-900">{st?.studentId} - {st?.name}</div>
-                  <div className="text-xs text-slate-500">{st?.programme} • {sc?.name}</div>
+              {filteredStudents.map((s) => { const aw = awards.find((a) => a.studentId === s.id); const sc = schemes.find((x) => x.id === aw?.schemeId); const active = (studentId || award?.studentId) === s.id; return (
+                <button key={s.id} onClick={() => { setStudentId(s.id); setAwardId(aw?.id || ''); setQuery(''); setOpenList(false); }} className={`w-full text-left px-3 py-2.5 hover:bg-slate-50 border-b border-slate-100 ${active ? 'bg-[#004080]/5' : ''}`}>
+                  <div className="text-sm font-medium text-slate-900">{s.studentId} - {s.name}</div>
+                  <div className="text-xs text-slate-500">{s.programme} • {sc ? sc.name : 'No award yet'}</div>
                 </button>
               ); })}
-              {filteredAwards.length === 0 && <div className="px-3 py-3 text-sm text-slate-400">No matching student found.</div>}
+              {filteredStudents.length === 0 && <div className="px-3 py-3 text-sm text-slate-400">No matching student found.</div>}
             </div>}
           </div>
 
-          {student && award && <div className="text-sm bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-600 space-y-1">
+          {student && <div className="text-sm bg-slate-50 border border-slate-200 rounded-xl p-3 text-slate-600 space-y-1">
             <div><span className="text-slate-400">Student:</span> <span className="font-medium text-slate-800">{student.name}</span></div>
             <div><span className="text-slate-400">ID/Programme:</span> {student.studentId} • {student.programme}</div>
-            <div><span className="text-slate-400">Scheme:</span> {scheme?.name}</div>
+            <div><span className="text-slate-400">Scheme:</span> {scheme?.name || '—'}</div>
+          </div>}
+
+          {student && !award && <div className="text-sm bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-700">
+            No scholarship award recorded for this student yet. Record an award in <span className="font-medium">Awards &amp; Beneficiary History</span> to auto-fill and generate their letter.
           </div>}
 
           <div className="grid grid-cols-2 gap-3 text-sm">
@@ -214,10 +227,10 @@ export default function Letters() {
           <label className="inline-flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={printLetterhead} onChange={e => setPrintLetterhead(e.target.checked)} /> Show letterhead/footer in print preview (off = print on university letterhead paper)</label>
 
           <div className="grid grid-cols-2 gap-2 pt-2">
-            <button onClick={sendEmail} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50"><Mail size={15}/> Send Email</button>
-            <button onClick={openWhatsApp} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50"><MessageCircle size={15}/> Open WhatsApp</button>
-            <button onClick={uploadDrive} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50"><Upload size={15}/> Upload to Drive</button>
-            <button onClick={copyShare} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50"><Link2 size={15}/> Copy Share Msg</button>
+            <button onClick={sendEmail} disabled={!canGenerate} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"><Mail size={15}/> Send Email</button>
+            <button onClick={openWhatsApp} disabled={!canGenerate} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"><MessageCircle size={15}/> Open WhatsApp</button>
+            <button onClick={uploadDrive} disabled={!canGenerate} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"><Upload size={15}/> Upload to Drive</button>
+            <button onClick={copyShare} disabled={!canGenerate} className="inline-flex items-center justify-center gap-2 px-3 py-2.5 border border-slate-200 rounded-lg text-sm hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"><Link2 size={15}/> Copy Share Msg</button>
           </div>
           {sendMsg && <p className={`text-xs ${sendMsg.includes('Failed') ? 'text-amber-600' : 'text-emerald-600'}`}>{sendMsg}</p>}
           <p className="text-xs text-slate-400">Email sends through the PUSMS server API (configure in Settings, run <code>npm run server</code>). WhatsApp opens your installed WhatsApp app with a prefilled scholarship message. Downloads/soft copies include letterhead; printing defaults to letterhead paper.</p>

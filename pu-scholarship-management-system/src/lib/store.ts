@@ -68,7 +68,16 @@ const mkStudent = (s: Omit<Student, 'name'> & { name?: string }): Student => ({
   name: s.name || [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' '),
 });
 
-export const seedSchemes: ScholarshipScheme[] = [];
+// Built-in scholarship scheme catalog — offline/local fallback ONLY.
+// The server (api-core.mjs / mysql-db.mjs / db.mjs) serves the same catalog when
+// the database has no `schemes` row, which is what production relies on.
+// KEEP IN SYNC with seed-schemes.mjs.
+export const seedSchemes: ScholarshipScheme[] = [
+  { id: 'sch-pu-bursary', name: 'PU Bursary', code: 'PU-BA', category: 'Bursary', sponsor: 'Pentecost University', coverage: 'Full', defaultCoveragePercentage: 100, coversTuition: true, coversAccommodation: false, coversStipend: false, renewable: true, description: 'Full tuition support excluding hostel/accommodation fees for selected students.', status: 'Active' },
+  { id: 'sch-copcef', name: 'COPCEF', code: 'COPCEF', category: 'Bursary', sponsor: "The Church of Pentecost Chairman's Education Foundation", coverage: 'Full', defaultCoveragePercentage: 100, coversTuition: true, coversAccommodation: false, coversStipend: false, renewable: true, description: 'Tuition support for brilliant but needy students sponsored by the Chairman\u2019s Education Foundation (COPCEF).', status: 'Active' },
+  { id: 'sch-area', name: 'Area Scholarship', code: 'COP-AS', category: 'Area', sponsor: 'The Church of Pentecost (Area)', coverage: 'Partial', defaultCoveragePercentage: 50, coversTuition: true, coversAccommodation: false, coversStipend: false, renewable: true, description: 'Partial tuition support for students recommended by a Church of Pentecost Area, District, PIWC, or Local Assembly.', status: 'Active' },
+  { id: 'sch-district', name: 'District Scholarship', code: 'COP-DS', category: 'District', sponsor: 'The Church of Pentecost (District)', coverage: 'Partial', defaultCoveragePercentage: 75, coversTuition: true, coversAccommodation: false, coversStipend: false, renewable: true, description: 'Tuition support for students recommended by a Church of Pentecost District or Local Assembly.', status: 'Active' },
+];
 
 export const seedStudents: Student[] = [];
 
@@ -120,7 +129,12 @@ export const store = {
   _sync(table: string, items: any) {
     try { localStorage.setItem((KEYS as any)[table] || table, JSON.stringify(items)); } catch {}
     window.dispatchEvent(new Event('pusms-update'));
-    apiFetch(`/api/db/${table}`, { method: 'PUT', body: JSON.stringify({ items }) }).catch(() => {});
+    const body = JSON.stringify({ items });
+    const put = (opts: RequestInit) => apiFetch(`/api/db/${table}`, { method: 'PUT', body, ...opts });
+    // keepalive lets the write finish even when the user navigates straight
+    // after saving; if the browser rejects it (payload over the keepalive
+    // quota), retry as a normal request.
+    put({ keepalive: true }).catch(() => put({}).catch(() => {}));
   },
   _getTable<T>(table: keyof typeof KEYS, fallback: T): T {
     const c = this._cache?.[table as string];
